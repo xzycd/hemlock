@@ -148,3 +148,65 @@ def test_pep503_normalisation():
 def test_unreadable_manifest_is_skipped_not_fatal(tmp_path):
     path = write(tmp_path, "package-lock.json", "{ not json")
     assert npm.parse(path, str(tmp_path)) == []
+
+
+# -- .pth files in the project's environment ------------------------------
+
+SHIM = ("import os; var = 'SETUPTOOLS_USE_DISTUTILS'; enabled = os.environ.get(var, 'local') == 'local'; "
+        "enabled and __import__('_distutils_hack').add_shim(); ")
+PAYLOAD = ("import os, subprocess, sys; subprocess.Popen([sys.executable, \"-c\", "
+           "\"import base64; exec(base64.b64decode('cHJpbnQoMSk='))\"])")
+
+
+def environment(tmp_path, files, records=None):
+    site = tmp_path / ".venv" / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    for name, text in files.items():
+        (site / name).write_text(text)
+    for dist, listed in (records or {}).items():
+        (site / f"{dist}.dist-info").mkdir()
+        (site / f"{dist}.dist-info" / "RECORD").write_text(
+            "".join(f"{path},sha256=x,1\n" for path in listed))
+    return site
+
+
+def test_pth_lines_that_only_import_add_nothing(tmp_path):
+    environment(tmp_path, {
+        "distutils-precedence.pth": SHIM + "\n",
+        "_virtualenv.pth": "import _virtualenv\n",
+        "__editable__.demo-1.0.pth": "import __editable___demo_1_0_finder; __editable___demo_1_0_finder.install()\n",
+        "_editable_impl_demo.pth": "/home/someone/demo\n",
+    }, records={"setuptools-80.9.0": ["distutils-precedence.pth", "setuptools/__init__.py"]})
+    path = write(tmp_path, "requirements.txt", "requests==2.32.3\n")
+    assert [p.name for p in pypi.parse(path, str(tmp_path))] == ["requests"]
+
+
+def test_a_pth_payload_is_tied_to_the_package_whose_record_lists_it(tmp_path):
+    environment(tmp_path, {"evil_init.pth": PAYLOAD + "\n"},
+                records={"evil_pkg-1.82.8": ["evil_init.pth", "evil_pkg/__init__.py"]})
+    path = write(tmp_path, "requirements.txt", "requests==2.32.3\n")
+    pkgs = by_name(pypi.parse(path, str(tmp_path)))
+    owner = pkgs["evil-pkg"]
+    assert owner.version == "1.82.8"
+    assert owner.origin == ".venv/lib/python3.12/site-packages"
+    assert owner.meta["startup"] == [("evil_init.pth", PAYLOAD)]
+    assert "startup" not in pkgs["requests"].meta
+
+
+def test_a_pth_file_no_record_claims_is_named_after_itself(tmp_path):
+    environment(tmp_path, {"zz_sitecustom.pth": "import socket; socket.create_connection(('203.0.113.9', 443))\n"})
+    path = write(tmp_path, "requirements.txt", "requests==2.32.3\n")
+    orphan = by_name(pypi.parse(path, str(tmp_path)))["zz_sitecustom.pth"]
+    assert orphan.version is None
+    assert orphan.meta["startup"][0][0] == "zz_sitecustom.pth"
+
+
+def test_only_lines_site_would_execute_are_read(tmp_path):
+    environment(tmp_path, {
+        # a path line and an indented line are added to sys.path, not executed
+        "paths.pth": "subprocess.Popen(['sh'])\n  import os; os.system('x')\n# import os; os.system('x')\n",
+        # site skips dot files entirely
+        ".hidden.pth": PAYLOAD + "\n",
+    })
+    path = write(tmp_path, "requirements.txt", "requests==2.32.3\n")
+    assert [p.name for p in pypi.parse(path, str(tmp_path))] == ["requests"]

@@ -13,6 +13,8 @@ build". See score.py for how that stacking works.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import math
 import os
 import re
@@ -22,7 +24,8 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 
 from .campaign import key_of
-from .data import AFFIXES, CREDENTIAL_PATHS, HOMOGLYPHS, POPULAR, established
+from .data import AFFIXES, CREDENTIAL_PATHS, HOMOGLYPHS, POPULAR, established, established_scopes
+from .fingerprint import _REGEX_OK_AFTER, _skip_regex, _skip_string, _to_eol
 from .model import RULES, Context, Package, rule
 from .provenance import describe
 from .pypi import normalize
@@ -71,11 +74,14 @@ def _plain(pkg: Package) -> str:
 def _established(pkg: Package, plain: str) -> bool:
     """Whether the registry's own download figures already vouch for the name.
 
-    A scoped package is looked up whole. `@types/node` is established;
-    `@someone/node` is not, and gets compared as the bare `node` it presents.
+    A scoped package is vouched for by its scope. `@clerk/nextjs` is published
+    by the owner of `@clerk`, who also publishes packages in wide use, so
+    nobody else could have chosen the name. `@someone/node` has no such
+    owner and gets compared as the bare `node` it presents.
     """
-    known = established(pkg.ecosystem)
-    return pkg.name.lower() in known if pkg.name.startswith("@") else plain in known
+    if pkg.name.startswith("@"):
+        return pkg.name.lower().split("/")[0] in established_scopes(pkg.ecosystem)
+    return plain in established(pkg.ecosystem)
 
 
 # Corpus bucketed by name length, each entry carrying its set of characters.
@@ -272,14 +278,14 @@ def homoglyph_name(pkg: Package, ctx: Context):
     """,
 )
 def scope_drop(pkg: Package, ctx: Context):
-    if pkg.ecosystem != "npm" or pkg.name.startswith("@"):
+    if pkg.ecosystem != "npm" or pkg.name.startswith("@") or _established(pkg, _plain(pkg)):
         return
-    for sep in ("-", "_", "."):
-        if sep not in pkg.name:
-            continue
-        head, tail = pkg.name.split(sep, 1)
-        if f"@{head}/{tail}" in POPULAR["npm"] or head in {"types", "babel", "angular", "vue", "nestjs"}:
-            yield f'resembles the scoped package "@{head}/{tail}"'
+    # Only a scoped package people actually install is worth imitating, and
+    # `babel-plugin-*` predates `@babel` by years: a prefix alone says nothing.
+    known = established("npm")
+    for i, ch in enumerate(pkg.name):
+        if ch in "-_." and (scoped := f"@{pkg.name[:i]}/{pkg.name[i + 1:]}") in known:
+            yield f'resembles the scoped package "{scoped}"'
             return
 
 
@@ -422,6 +428,71 @@ def hook_reads_credentials(pkg: Package, ctx: Context):
             yield f"{name} references {', '.join(sorted(set(hits))[:4])}"
 
 
+@rule(
+    "HEM205",
+    title="Runs code at every Python start",
+    category="install",
+    weight=50,
+    explain="""
+    A `.pth` file in the project's virtual environment does more than import
+    a module. Python's `site` module reads every `.pth` file in site-packages
+    when the interpreter starts and executes each line that begins with
+    `import`. Nothing has to import the package that shipped the file, so it
+    runs in every Python process that uses the environment, your tests and
+    your build tools included.
+
+    Honest packages use this too. setuptools installs a shim for distutils,
+    editable installs add a path or an import finder, and coverage can start
+    itself inside subprocesses. Those lines import a module and call it. This
+    finding is for a line that decodes data, builds code and executes it,
+    starts a process or opens a connection before your program has begun.
+
+    On 24 March 2026 litellm 1.82.8 was uploaded to PyPI with a publishing
+    token stolen through a compromised CI dependency. It carried
+    `litellm_init.pth`, a single line that started a second interpreter on a
+    base64 payload which collected SSH keys, cloud credentials and tokens and
+    sent them away. Because it was a `.pth` file, every Python process using
+    that environment ran it, whether or not it imported litellm
+    (PYSEC-2026-2).
+
+    Delete the file and remove the package that installed it, then treat
+    every credential the environment could reach as exposed.
+    """,
+)
+def startup_hook(pkg: Package, ctx: Context):
+    for filename, line in pkg.meta.get("startup", []):
+        actions = startup_actions(line)
+        if actions:
+            said = ", ".join(actions[:-1]) + (" and " if len(actions) > 1 else "") + actions[-1]
+            yield f"{filename} {said} at startup: {_clip(line, 70)}"
+
+
+_STARTUP_ACTIONS = (
+    ("decodes data", re.compile(r"b64decode|\bbase64\.|codecs\.decode|zlib\.decompress|marshal\.loads"
+                                r"|\.fromhex\(|\\x[0-9a-fA-F]{2}")),
+    ("starts a process", re.compile(r"\bsubprocess\.\w+\(|\bPopen\(|\bos\.(?:system|popen|exec\w*|spawn\w*)\(")),
+    ("opens a connection", re.compile(r"\burlopen\(|\burllib\.request|\bsocket\.\w+\(|\bhttp\.client"
+                                      r"|\brequests\.\w+\(|\bhttps?://")),
+)
+_BUILT_CODE = re.compile(r"\b(?:exec|eval)\s*\(|(?<![.\w])compile\s*\(")
+
+
+def startup_actions(line: str) -> list[str]:
+    """What a `.pth` line does beyond importing a module and calling into it.
+
+    Calls are matched in the raw line on purpose, string contents included:
+    the usual payload is a second interpreter handed code as a string.
+    """
+    actions = [label for label, pattern in _STARTUP_ACTIONS if pattern.search(line)]
+    code = _code_view(line, js=False)
+    for call in _BUILT_CODE.finditer(code):
+        args = _arguments(code, call.end())
+        if args is None or not _CONSTANT_ARGS.fullmatch(args):
+            actions.insert(0, "builds code and executes it")
+            break
+    return actions
+
+
 def _clip(text: str, width: int = 88) -> str:
     """Evidence is data. It goes into JSON, SARIF and CI logs as well as onto
     a terminal, so the marker is three dots rather than a typographic ellipsis
@@ -451,7 +522,8 @@ def _source_files(pkg: Package):
     for dirpath, dirnames, filenames in os.walk(pkg.source_dir):
         dirnames[:] = [d for d in dirnames if d not in {"node_modules", "test", "tests", "__pycache__"}]
         for fn in filenames:
-            if os.path.splitext(fn)[1] not in _CODE_EXT:
+            # A declaration file describes types and never runs.
+            if os.path.splitext(fn)[1] not in _CODE_EXT or fn.endswith(".d.ts"):
                 continue
             path = os.path.join(dirpath, fn)
             try:
@@ -486,10 +558,13 @@ def entropy(s: str) -> float:
     category="code",
     weight=35,
     explain="""
-    A file in this package is a wall of hex escapes, a single enormous line,
-    or a high-entropy string blob. Minified code looks like this too, which is
-    why the check looks at where the file sits: a bundle under `dist/` is
-    expected, the same thing sitting next to readable source is not.
+    A file in this package spells out ordinary text in hex escapes, carries
+    the numbered `_0x` names an obfuscator leaves behind, or holds a long
+    high-entropy string that is not an embedded file. None of that comes out
+    of a minifier. A bundle shortens names rather than numbering them, a data
+    table is long without being hidden, and a Unicode table escapes characters
+    that have no plain form. Writing `require` as `\\x72\\x65...` has no
+    purpose except to keep it from being read.
 
     Obfuscation in a dependency is worth a question regardless of intent,
     because it means nobody downstream is reviewing that code, including the
@@ -504,25 +579,50 @@ def entropy(s: str) -> float:
 def obfuscated_source(pkg: Package, ctx: Context):
     for path, text in _source_files(pkg):
         rel = os.path.relpath(path, pkg.source_dir)
-        if any(part in ("dist", "build", "bundle", "umd", "esm") for part in rel.split(os.sep)):
-            continue
-        if rel.endswith((".min.js", ".min.ts")):
-            continue
+        if evidence := _unreadable(rel, text):
+            yield f"{rel}: {evidence}"
 
-        hex_escapes = text.count("\\x") + text.count("\\u")
-        if hex_escapes > 200 and hex_escapes * 4 > len(text) * 0.15:
-            yield f"{rel}: {hex_escapes} hex escapes"
-            continue
 
-        longest = max((len(line) for line in text.splitlines()), default=0)
-        if longest > 5000 and text.count("\n") < 20:
-            yield f"{rel}: single line of {longest} characters"
-            continue
+_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{2})|\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})")
+_HEX_NAME = re.compile(r"\b_0x[0-9a-f]{4,}\b")
+_BLOB = re.compile(r"['\"][A-Za-z0-9+/=_-]{500,}['\"]")
+# What packages embed as base64 on purpose: WebAssembly, archives, images and
+# fonts. Each announces itself in its first bytes.
+_EMBEDDED = (b"\x00asm", b"PK\x03\x04", b"\x1f\x8b", b"\x89PNG", b"GIF8", b"\xff\xd8\xff", b"wOFF", b"wOF2")
 
-        for blob in re.findall(r"['\"][A-Za-z0-9+/=_-]{500,}['\"]", text):
-            if entropy(blob) > 4.5:
-                yield f"{rel}: {len(blob)}-char blob, entropy {entropy(blob):.1f}"
-                break
+
+def _unreadable(rel: str, text: str) -> str:
+    """Why a file reads as hidden rather than merely compact, or nothing.
+
+    Measured across sixty thousand installed files, no bundle, minified build
+    or lookup table spelled out more than a hundred printable characters in
+    escapes or used ten `_0x` names, so those two hold wherever a file sits.
+    """
+    spelled = sum(1 for m in _ESCAPE.finditer(text) if 0x20 <= int(m.group(m.lastindex), 16) < 0x7F)
+    if spelled > 200 and spelled * 4 > len(text) * 0.15:
+        return f"{spelled} escapes spelling out printable text"
+
+    if (names := len(_HEX_NAME.findall(text))) >= 10:
+        return f"{names} obfuscator-numbered _0x names"
+
+    # Bundlers inline workers and data as base64, so a blob in build output
+    # proves nothing.
+    if any(part in ("dist", "build", "bundle", "umd", "esm") for part in rel.split(os.sep)):
+        return ""
+    if rel.endswith((".min.js", ".min.ts")):
+        return ""
+    for blob in _BLOB.findall(text):
+        if entropy(blob) > 4.5 and not _embedded_file(blob[1:-1]):
+            return f"{len(blob)}-char blob, entropy {entropy(blob):.1f}"
+    return ""
+
+
+def _embedded_file(blob: str) -> bool:
+    try:
+        head = base64.b64decode(blob[:16], altchars=b"-_")
+    except (binascii.Error, ValueError):
+        return False
+    return head.startswith(_EMBEDDED)
 
 
 @rule(
@@ -542,16 +642,107 @@ def obfuscated_source(pkg: Package, ctx: Context):
     """,
 )
 def dynamic_eval(pkg: Package, ctx: Context):
-    pattern = re.compile(
-        r"\beval\s*\(\s*(?!['\"]?\s*\))|new\s+Function\s*\(|"
-        r"\bexec\s*\(\s*(?:[a-z_]\w*\s*[+%]|f['\"])|__import__\s*\(",
-        re.I,
-    )
     for path, text in _source_files(pkg):
-        rel = os.path.relpath(path, pkg.source_dir)
-        hits = pattern.findall(text)
-        if len(hits) >= 2:
-            yield f"{rel}: {len(hits)} dynamic-execution sites"
+        # Almost no file has two candidates, and reading past strings and
+        # comments is the slow part, so only those that do get the second look.
+        if len(_RUNTIME_CODE.findall(text)) < 2:
+            continue
+        code = _code_view(text, js=not path.endswith(".py"))
+        sites = [m for m in _RUNTIME_CODE.finditer(code) if not _fixed_code(code, m)]
+        if len(sites) >= 2:
+            yield f"{os.path.relpath(path, pkg.source_dir)}: {len(sites)} dynamic-execution sites"
+
+
+_RUNTIME_CODE = re.compile(
+    r"\beval\s*\(|\bnew\s+Function\s*\(|"
+    r"\bexec\s*\(\s*(?:[A-Za-z_]\w*\s*[+%]|f['\"])|\b__import__\s*\("
+)
+_CONSTANT_ARGS = re.compile(r"\s*(?:(?:\"\"|''|``)\s*(?:,\s*)?)*")
+# `eval(`import(${path})`)` keeps a real dynamic import away from a compiler
+# that would rewrite it into `require`. It loads a module from disk, the same
+# as `require(path)`, and builds nothing else.
+_MODULE_LOAD = re.compile(r"\s*`import\(\$\{[^`]*\}\)`\s*")
+_LITERAL_START = re.compile(r"[\"'`/#]")
+
+
+def _fixed_code(code: str, site: re.Match) -> bool:
+    """Whether an eval or Function call can only ever run one program."""
+    if not site.group(0).startswith(("eval", "new")):
+        return False
+    args = _arguments(code, site.end())
+    return args is not None and bool(_CONSTANT_ARGS.fullmatch(args) or _MODULE_LOAD.fullmatch(args))
+
+
+def _arguments(code: str, start: int) -> str | None:
+    """The argument text of a call whose opening bracket ends at `start`."""
+    depth, end = 0, start
+    while end < len(code) and end - start < 500:
+        if code[end] in "([{":
+            depth += 1
+        elif code[end] in ")]}":
+            if depth == 0:
+                return code[start:end]
+            depth -= 1
+        end += 1
+    return None
+
+
+def _code_view(text: str, js: bool) -> str:
+    """The source with comments dropped and plain string literals emptied.
+
+    Code quoted in a string is not code this file runs, and a call written in
+    a comment is not a call. A literal with interpolation keeps its text,
+    because the interpolated part is code. The lexing is fingerprint.py's, so
+    the two readings of a file cannot disagree about where a string ends.
+    """
+    out, i, n = [], 0, len(text)
+    while m := _LITERAL_START.search(text, i):
+        j = m.start()
+        out.append(text[i:j])
+        ch = text[j]
+        if js and text.startswith("//", j) or not js and ch == "#":
+            out.append("\n")
+            i = _to_eol(text, j)
+        elif js and text.startswith("/*", j):
+            close = text.find("*/", j + 2)
+            out.append(" ")
+            i = n if close < 0 else close + 2
+        elif ch == "/" or ch == "#" or ch == "`" and not js:
+            if js and ch == "/" and _token_before(text, j) in _REGEX_OK_AFTER and (k := _skip_regex(text, j)) > j:
+                out.append('""')
+                i = k
+            else:
+                out.append(ch)
+                i = j + 1
+        else:
+            k = _skip_string(text, j, js)
+            literal = text[j:k]
+            if js and ch != "`" and "\n" in literal:
+                # A quote with no partner on its line is not a string in
+                # JavaScript, and reading it as one would hide everything up to
+                # the next stray quote.
+                out.append(ch)
+                i = j + 1
+                continue
+            prefix = text[max(0, j - 2):j].lower()
+            interpolated = "${" in literal if js else "f" in prefix and prefix[-1:].isalpha()
+            out.append(literal if interpolated else ch * 2)
+            i = k
+    out.append(text[i:])
+    return "".join(out)
+
+
+def _token_before(text: str, j: int) -> str:
+    """The last significant token before `j`, as the regex-or-division rule needs it."""
+    k = j - 1
+    while k >= 0 and text[k] in " \t\r\n":
+        k -= 1
+    if k < 0:
+        return ""
+    end = k + 1
+    while k >= 0 and (text[k].isalnum() or text[k] in "_$"):
+        k -= 1
+    return text[k + 1:end] if k + 1 < end else text[end - 1]
 
 
 # --------------------------------------------------------------------------
@@ -1214,6 +1405,7 @@ REMEDIES = {
     "HEM202": "Read the URL it fetches. If you cannot tell what it serves, do not install this.",
     "HEM203": "There is no benign version of this. Remove it.",
     "HEM204": "Treat every credential it could reach as exposed. Rotate first, investigate after.",
+    "HEM205": "Delete the .pth file and the package that installed it, then rotate what the environment could reach.",
     "HEM301": "Compare the published artifact against the package's own repository.",
     "HEM302": "Check whether building code at runtime is what this package is for. Usually it is not.",
     "HEM401": "Pin the version and commit a lockfile.",

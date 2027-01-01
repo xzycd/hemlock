@@ -73,19 +73,19 @@ to report only or `--yes` to skip the question.
 
 ## What it reports
 
-The 29 rules cover seven areas:
+The 30 rules cover seven areas:
 
 | Area | Examples |
 |---|---|
 | Naming | typosquats, homoglyphs, dropped npm scopes |
-| Install behavior | install hooks, downloads followed by execution, credential access |
+| Install behavior | install hooks, downloads followed by execution, credential access, Python startup files |
 | Source shape | obfuscation and dynamic execution |
 | Lockfiles | floating versions, missing hashes, HTTP downloads, extra indexes |
 | Registry trust | fresh or withdrawn releases, new publishers, missing repositories |
 | Public records | build provenance, advisories, and exact malware reports |
 | Correlated activity | one payload, one endpoint, or one new account across several packages |
 
-Seventeen rules run offline. Online mode adds twelve checks backed by public
+Eighteen rules run offline. Online mode adds twelve checks backed by public
 npm, PyPI, and OSV endpoints. Run `hemlock rules` for the full list and
 `hemlock explain HEMxxx` for the reason behind a rule.
 
@@ -227,6 +227,8 @@ not execute install hooks or imported code.
   package is imported is outside what it reads. It can also link two packages
   that genuinely vendor the same code under different owners. HEM801 can be
   suppressed after review.
+- HEM205 reads `.pth` files only in a virtual environment inside the project
+  (`.venv`, `venv` or `env`), not in a system or user site-packages.
 - Heuristics can produce false positives. Suppressions and baselines exist for
   reviewed cases.
 - Only npm and PyPI are supported.

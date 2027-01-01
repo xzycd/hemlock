@@ -2,11 +2,13 @@
 
 requirements.txt, poetry.lock, uv.lock, Pipfile.lock and pyproject.toml. If a
 virtualenv sits in the tree we also point each package at its installed
-source so the code-shape rules have something to read.
+source so the code-shape rules have something to read, and read the .pth
+files Python executes when it starts.
 """
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import re
@@ -269,6 +271,68 @@ def _attach_installed(pkgs: list[Package], root: str) -> None:
             if hit and os.path.isdir(os.path.join(site, hit)):
                 pkg.source_dir = os.path.join(site, hit)
                 break
+    pkgs.extend(_startup_packages(site, root))
+
+
+_MAX_PTH_BYTES = 1_000_000
+
+
+def _startup_packages(site: str, root: str) -> list[Package]:
+    """The installed packages whose .pth files do more than import at startup.
+
+    The site module executes every line of a .pth file that starts with
+    `import`, each time the interpreter starts, whether or not anything
+    imports the package that put it there. Each file is tied to a package
+    through the dist-info RECORD that lists it, or named after itself when no
+    RECORD does. The package is reported where it is installed rather than
+    merged into a manifest entry, because the file belongs to the
+    environment. A file whose lines only import a module is left out.
+    """
+    from .rules import startup_actions  # rules imports this module
+
+    owners = _record_owners(site)
+    found: dict[tuple[str, str | None], Package] = {}
+    for filename in sorted(os.listdir(site)):
+        if not filename.endswith(".pth") or filename.startswith("."):
+            continue  # site skips hidden files itself
+        lines = [line for line in _pth_imports(os.path.join(site, filename)) if startup_actions(line)]
+        if not lines:
+            continue
+        name, version = owners.get(filename, (filename, None))
+        pkg = found.setdefault((name, version), Package("pypi", name, version=version,
+                                                         origin=os.path.relpath(site, root)))
+        pkg.meta.setdefault("startup", []).extend((filename, line) for line in lines)
+    return list(found.values())
+
+
+def _pth_imports(path: str) -> list[str]:
+    """The lines of a .pth file that site would execute rather than add to sys.path."""
+    try:
+        if os.path.islink(path) or os.path.getsize(path) > _MAX_PTH_BYTES:
+            return []
+        with open(path, encoding="utf-8-sig", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return []
+    return [line for line in lines if line.startswith(("import ", "import\t"))]
+
+
+def _record_owners(site: str) -> dict[str, tuple[str, str | None]]:
+    """Top-level .pth file name -> (distribution, version), from each RECORD."""
+    owners: dict[str, tuple[str, str | None]] = {}
+    for entry in os.listdir(site):
+        if not entry.endswith(".dist-info"):
+            continue
+        name, _, version = entry[: -len(".dist-info")].partition("-")
+        try:
+            with open(os.path.join(site, entry, "RECORD"), encoding="utf-8", errors="replace", newline="") as fh:
+                rows = list(csv.reader(fh))
+        except OSError:
+            continue
+        for row in rows:
+            if row and row[0].endswith(".pth") and "/" not in row[0]:
+                owners[row[0]] = (normalize(name), version or None)
+    return owners
 
 
 def _find_site_packages(root: str) -> str | None:

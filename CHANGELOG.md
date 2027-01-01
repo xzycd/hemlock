@@ -10,6 +10,21 @@ and newly used publisher accounts. It reports linked packages as one campaign.
 - Added an installed fixture whose four packages score low alone and critical
   when their shared payload is found.
 - Added a CI check for that campaign and its severity.
+- Added HEM205 for a `.pth` file in the project's virtual environment that
+  decodes data, builds code, starts a process or opens a connection when
+  Python starts. The finding names the package whose RECORD lists the file.
+  Lines that only import a module, such as the setuptools distutils shim or an
+  editable install's finder, are not reported.
+- HEM104 fires only when the scoped name it resembles is in wide use and the
+  unscoped name is not. `babel-plugin-*` and `vue-*` packages no longer match
+  on their prefix alone.
+- A scope that publishes widely used packages now vouches for every name in
+  it, so `@clerk/nextjs` no longer reads as `next` with an affix.
+- HEM301 looks for escapes that spell out printable text, `_0x` obfuscator
+  names, and blobs that are not embedded files. Unicode tables, data files and
+  long minified lines no longer trigger it.
+- HEM302 ignores comments, quoted code, declaration files, and calls that can
+  only run one fixed string, such as `eval("require")`.
 
 Payload and host comparison require `node_modules` on disk. A lockfile alone
 has no source code to compare.

@@ -285,8 +285,8 @@ def test_rule_counts_match_the_readme():
     """The README quotes these numbers. Adding a rule should force an edit."""
     readme = open(os.path.join(os.path.dirname(__file__), "..", "README.md")).read()
     offline = [r for r in RULES.values() if not r.online]
-    assert (len(RULES), len(offline)) == (29, 17)
-    assert "The 29 rules" in readme and "Seventeen rules run offline" in readme
+    assert (len(RULES), len(offline)) == (30, 18)
+    assert "The 30 rules" in readme and "Eighteen rules run offline" in readme
 
 
 def test_only_reported_facts_are_certain():
@@ -380,3 +380,20 @@ def test_check_makes_no_network_call_without_online(monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", forbidden)
     scan.check([scan.parse_spec("colorz"), scan.parse_spec("pypi:requsts")], Policy())
+
+
+def test_a_startup_payload_in_the_environment_is_reported(tmp_path):
+    site = tmp_path / ".venv" / "lib" / "python3.12" / "site-packages"
+    (site / "evil_pkg-1.0.0.dist-info").mkdir(parents=True)
+    (site / "evil_pkg-1.0.0.dist-info" / "RECORD").write_text("evil_init.pth,sha256=x,1\n")
+    (site / "evil_init.pth").write_text(
+        "import os, subprocess, sys; subprocess.Popen([sys.executable, '-c', "
+        "'import base64; exec(base64.b64decode(BLOB))'])\n")
+    (site / "distutils-precedence.pth").write_text("import os; __import__('_distutils_hack').add_shim()\n")
+    (tmp_path / "requirements.txt").write_text("requests==2.32.3\n")
+
+    report = scan.run(str(tmp_path), Policy())
+    [verdict] = report.flagged
+    assert verdict.package.coord == "evil-pkg@1.0.0"
+    assert [f.rule.id for f in verdict.findings] == ["HEM205"]
+    assert verdict.severity == "medium"

@@ -89,6 +89,16 @@ def established(ecosystem: str) -> frozenset[str]:
     return POPULAR.get(ecosystem, frozenset()) | {line for line in lines if line and not line.startswith("# ")}
 
 
+@cache
+def established_scopes(ecosystem: str) -> frozenset[str]:
+    """npm scopes that hold at least one established package.
+
+    Only a scope's owner can publish inside it, so once the owner is known,
+    every name under the scope is theirs to choose.
+    """
+    return frozenset(name.split("/")[0] for name in established(ecosystem) if name.startswith("@") and "/" in name)
+
+
 # Affixes attackers bolt onto a real name to look like an official variant.
 AFFIXES = {
     "npm": ["js", "node", "nodejs", "npm", "core", "cli", "lib", "sdk", "official", "dev", "ts"],
