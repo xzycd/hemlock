@@ -98,6 +98,24 @@ def test_v1_nested_tree(tmp_path):
 # -- poetry ----------------------------------------------------------------
 
 
+def test_bun_lock(tmp_path):
+    """`kit` sees its own copy of `shared`, and an alias leads to the real name."""
+    root = project(tmp_path, {
+        "workspaces": {"": {"dependencies": {"kit": "1.0.0"}}, "packages/m": {"name": "m"}},
+        "packages": {
+            "kit": ["kit@1.0.0", "", {"dependencies": {"shared": "1", "alias": "npm:real@1", "gone": "1"}}, "sha512-k"],
+            "alias": ["real@1.0.0", "", {"optionalDependencies": {"@s/leaf": "1"}}, "sha512-r"],
+            "@s/leaf": ["@s/leaf@1.0.0", "", {}, "sha512-l"],
+            "m": ["m@workspace:packages/m"],
+            "kit/shared": ["shared@1.0.0", "", {"dependencies": {"alias": "1"}}, "sha512-s"],
+        },
+    }, name="bun.lock")
+    g = build(root, pkgs("kit", "shared", "real", "@s/leaf", direct=("kit",), origin="bun.lock"))
+    assert g.children("npm", "kit") == {"shared", "real"}
+    assert g.children("npm", "shared") == {"real"}
+    assert g.paths_to("npm", "@s/leaf") == [["kit", "real", "@s/leaf"]]
+
+
 def test_poetry_lock(tmp_path):
     (tmp_path / "poetry.lock").write_text('''
 [[package]]

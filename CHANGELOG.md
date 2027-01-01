@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `bun.lock` is parsed, compared by `hemlock diff`, traced by `hemlock why`,
+  and checked for missing hashes and sources outside the registry. Bun
+  projects were read from `package.json` alone, so every range was reported as
+  unpinned and no transitive package was seen.
+- Install scripts and source are read from Bun's hoisted and isolated
+  (`node_modules/.bun`) layouts, including nested copies and aliases. The older
+  binary `bun.lockb` is still not read.
+
 ## 0.9.0
 
 Hemlock now compares installed npm packages for shared install code, hosts,

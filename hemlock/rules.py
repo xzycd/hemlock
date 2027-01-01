@@ -840,7 +840,7 @@ def floating_version(pkg: Package, ctx: Context):
 )
 def missing_integrity(pkg: Package, ctx: Context):
     if pkg.version and not pkg.integrity and not pkg.meta.get("link") and pkg.origin.endswith(
-        ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "uv.lock", "Pipfile.lock")
+        ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "bun.lock", "uv.lock", "Pipfile.lock")
     ):
         yield f"{pkg.coord} pinned without a hash"
 

@@ -1,7 +1,8 @@
 import json
 import os
 
-from hemlock import npm, pypi
+from hemlock import npm, pypi, scan
+from hemlock.policy import Policy
 
 
 def write(tmp_path, name, text):
@@ -224,3 +225,141 @@ def test_a_linked_pth_file_is_read_because_python_reads_it(tmp_path):
     (tmp_path / "cache.txt").write_text(PAYLOAD + "\n")
     (site / "linked.pth").symlink_to(tmp_path / "cache.txt")
     assert [p.name for p in pypi.startup_packages(str(tmp_path))] == ["linked.pth"]
+
+
+# -- bun.lock ----------------------------------------------------------------
+
+# Trimmed from what Bun 1.3.14 writes for a workspace with one dependency of
+# each kind, trailing commas included.
+BUN = '''{
+  "lockfileVersion": 1,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "app",
+      "dependencies": {
+        "alias": "npm:is-odd@3.0.1",
+        "gh": "github:jonschlinkert/is-even",
+        "local": "file:./local",
+        "member": "workspace:*",
+        "ms": "2.1.3",
+      },
+      "devDependencies": {
+        "@scope/tool": "1.0.0",
+        "debug": "2.6.9",
+      },
+    },
+    "packages/member": {
+      "name": "member",
+      "version": "0.0.1",
+      "dependencies": { "ms": "2.0.0" },
+    },
+  },
+  "packages": {
+    "@scope/tool": ["@scope/tool@1.0.0", "https://npm.corp.test/@scope/tool/-/tool-1.0.0.tgz", {}, "sha512-t=="],
+
+    "alias": ["is-odd@3.0.1", "", { "dependencies": { "is-number": "^6.0.0" } }, "sha512-a=="],
+
+    "debug": ["debug@2.6.9", "", { "dependencies": { "ms": "2.0.0" } }, "sha512-d=="],
+
+    "gh": ["is-even@github:jonschlinkert/is-even#585f800", {}, "jonschlinkert-is-even-585f800", "sha512-g=="],
+
+    "is-number": ["is-number@6.0.0", "", { "os": "!win32", "bin": { "n": "a,}" } }, ""],
+
+    "local": ["local@file:local", {}],
+
+    "member": ["member@workspace:packages/member"],
+
+    "ms": ["ms@2.1.3", "", {}, "sha512-m=="],
+
+    "tar": ["tar@./tar-1.0.0.tgz", {}, "sha512-r=="],
+
+    "debug/ms": ["ms@2.0.0", "", {}, "sha512-n=="],
+
+    "member/ms": ["ms@2.0.0", "", {}, "sha512-n=="],
+  }
+}
+'''
+
+
+def _bun(tmp_path, text=BUN):
+    return npm.parse(write(tmp_path, "bun.lock", text), str(tmp_path))
+
+
+def test_bun_lock(tmp_path):
+    pkgs = {(p.name, p.version): p for p in _bun(tmp_path)}
+    assert set(pkgs) == {("@scope/tool", "1.0.0"), ("is-odd", "3.0.1"), ("debug", "2.6.9"), ("is-even", None),
+                         ("is-number", "6.0.0"), ("local", None), ("ms", "2.1.3"), ("tar", None), ("ms", "2.0.0")}
+    assert pkgs["ms", "2.1.3"].integrity == "sha512-m=="
+    assert pkgs["ms", "2.1.3"].resolved is None
+    assert pkgs["@scope/tool", "1.0.0"].resolved == "https://npm.corp.test/@scope/tool/-/tool-1.0.0.tgz"
+    assert pkgs["is-even", None].resolved == "github:jonschlinkert/is-even#585f800"
+    assert pkgs["is-even", None].integrity == "sha512-g=="
+    assert pkgs["local", None].resolved == "file:local"
+    assert pkgs["tar", None].resolved == "file:./tar-1.0.0.tgz"
+
+
+def test_bun_lock_marks_direct_and_dev_by_the_copy_that_resolves(tmp_path):
+    found = {p.meta["installed"]: (p.direct, p.dev) for p in _bun(tmp_path)}
+    assert found["node_modules/ms"] == (True, False)
+    assert found["node_modules/debug"] == (True, True)
+    assert found["node_modules/debug/node_modules/ms"] == (False, False)
+    assert found["packages/member/node_modules/ms"] == (True, False)
+    assert found["node_modules/alias"] == (True, False)
+    assert found["node_modules/is-number"] == (False, False)
+
+
+def test_bun_lock_sources_and_missing_hashes_are_reported(tmp_path):
+    _bun(tmp_path)
+    found = {(v.package.name, f.rule.id) for v in scan.run(str(tmp_path), Policy()).verdicts for f in v.findings}
+    assert {(n, r) for n, r in found if r in ("HEM401", "HEM402", "HEM404")} == {
+        ("is-number", "HEM402"), ("@scope/tool", "HEM404"), ("is-even", "HEM404"),
+        ("local", "HEM404"), ("tar", "HEM404")}
+
+
+def test_bun_lock_accepts_comments_without_touching_strings(tmp_path):
+    text = BUN.replace('"configVersion": 1,', '// "configVersion": 1,\n  /* , } */')
+    assert [(p.name, p.resolved) for p in _bun(tmp_path, text)] == [(p.name, p.resolved) for p in _bun(tmp_path)]
+
+
+def test_bun_lock_covers_its_workspace_members(tmp_path):
+    _bun(tmp_path)
+    member = tmp_path / "packages" / "member"
+    other = tmp_path / "packages" / "other"
+    for folder in (member, other):
+        folder.mkdir(parents=True)
+        write(folder, "package.json", '{"dependencies": {"ms": "^2.0.0"}}')
+    write(tmp_path, "package.json", "{}")
+    found = [os.path.relpath(p, tmp_path) for p in npm.find_manifests(str(tmp_path))]
+    assert found == ["bun.lock", os.path.join("packages", "other", "package.json")]
+
+
+def test_bun_lock_malformed_is_not_fatal(tmp_path):
+    for text in ("", "{", "[]", '{"packages": []}', '{"packages": {"a": [], "b": [1], "c": "c@1.0.0"}}',
+                 '{"workspaces": {"": []}, "packages": {"a": ["a"]}}'):
+        assert [p.name for p in _bun(tmp_path, text)] in ([], ["a"])
+
+
+def _install(folder, name, script):
+    folder.mkdir(parents=True)
+    write(folder, "package.json", json.dumps({"name": name, "scripts": {"postinstall": script}}))
+
+
+def test_bun_hoisted_install_reads_each_copy(tmp_path):
+    nm = tmp_path / "node_modules"
+    _install(nm / "alias", "is-odd", "aliased")
+    _install(nm / "ms", "ms", "top")
+    _install(nm / "debug" / "node_modules" / "ms", "ms", "nested")
+    _install(tmp_path / "packages" / "member" / "node_modules" / "ms", "ms", "member")
+    scripts = {p.meta["installed"]: p.scripts.get("postinstall") for p in _bun(tmp_path) if p.scripts}
+    assert scripts == {"node_modules/alias": "aliased", "node_modules/ms": "top",
+                       "node_modules/debug/node_modules/ms": "nested", "packages/member/node_modules/ms": "member"}
+
+
+def test_bun_isolated_install_reads_the_store(tmp_path):
+    store = tmp_path / "node_modules" / ".bun"
+    _install(store / "is-number@6.0.0+f8a822eca018d0a1" / "node_modules" / "is-number", "is-number", "peer")
+    _install(store / "@scope+tool@1.0.0" / "node_modules" / "@scope" / "tool", "@scope/tool", "scoped")
+    _install(store / "is-even@github+jonschlinkert+is-even+585f800" / "node_modules" / "is-even", "is-even", "git")
+    scripts = {p.name: p.scripts.get("postinstall") for p in _bun(tmp_path) if p.scripts}
+    assert scripts == {"is-number": "peer", "@scope/tool": "scoped", "is-even": "git"}
