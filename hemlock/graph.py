@@ -19,6 +19,7 @@ import tomllib
 from collections import deque
 
 from .model import Package
+from .npm import bun_coord, bun_dependencies, bun_resolve, read_bun
 
 DEP_FIELDS = ("dependencies", "optionalDependencies", "peerDependencies")
 
@@ -82,6 +83,8 @@ def build(root: str, packages: list[Package]) -> Graph:
         try:
             if base in ("package-lock.json", "npm-shrinkwrap.json"):
                 _npm_lockfile(json.load(open(path, encoding="utf-8")), graph)
+            elif base == "bun.lock":
+                _bun(read_bun(open(path, encoding="utf-8").read())["packages"], graph)
             elif base == "poetry.lock":
                 _poetry(tomllib.load(open(path, "rb")), graph)
         except (OSError, ValueError, tomllib.TOMLDecodeError):
@@ -146,6 +149,16 @@ def _npm_v1(tree: dict, parent: str | None, graph: Graph) -> None:
         for required in entry.get("requires") or {}:
             graph.add("npm", name, required)
         _npm_v1(entry.get("dependencies"), name, graph)
+
+
+def _bun(packages: dict, graph: Graph) -> None:
+    for key, entry in packages.items():
+        parent, source = bun_coord(entry)
+        if source.startswith("workspace:"):
+            continue  # its dependencies are direct, so they are already roots
+        for name in bun_dependencies(entry):
+            if child := bun_resolve(key, name, packages):
+                graph.add("npm", parent, bun_coord(packages[child])[0])
 
 
 def _poetry(doc: dict, graph: Graph) -> None:

@@ -4,7 +4,7 @@
   description: Check the dependencies a commit adds or updates for signs of a supply-chain attack.
   entry: hemlock diff --since HEAD
   language: python
-  files: &manifests (^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|Pipfile\.lock|pyproject\.toml|requirements[^/]*\.txt)$
+  files: &manifests (^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|bun\.lock|yarn\.lock|poetry\.lock|uv\.lock|Pipfile\.lock|pyproject\.toml|requirements[^/]*\.txt)$
   pass_filenames: false
   require_serial: true
 

@@ -1,9 +1,9 @@
 """Reading the npm side of a project.
 
 Handles package-lock.json (all three format versions), pnpm-lock.yaml,
-yarn.lock, and a bare package.json when there is no lockfile. Where node_modules is present we also
-read the installed package.json, because that is the only place the real
-install scripts live. A lockfile only tells you *that* a package has one.
+bun.lock, yarn.lock, and a bare package.json when there is no lockfile. Where
+node_modules is present we also read the installed package.json, because that
+is the only place the real install scripts live. A lockfile only tells you *that* a package has one.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import re
 
 from .model import Package
 
-MANIFESTS = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "package.json"]
+MANIFESTS = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "bun.lock", "yarn.lock", "package.json"]
 
 _YARN_ENTRY = re.compile(r'^"?([^"\s,]+)"?(?:,\s*"?[^"\s,]+"?)*:\s*$')
 _YARN_FIELD = re.compile(r'^\s{2,}"?([\w-]+)"?\s+"?([^"\n]+?)"?\s*$')
@@ -57,6 +57,8 @@ def _workspace_members(lockfile: str) -> set[str]:
         raw = open(lockfile, encoding="utf-8").read()
         if base == "pnpm-lock.yaml":
             paths = _pnpm_importers(raw)
+        elif base == "bun.lock":
+            paths = [key for key in read_bun(raw)["workspaces"] if key]
         elif base in ("package-lock.json", "npm-shrinkwrap.json"):
             paths = [key for key in json.loads(raw).get("packages", {}) if key and "node_modules/" not in key]
         else:
@@ -78,6 +80,8 @@ def parse(path: str, root: str) -> list[Package]:
         pkgs = _parse_yarn(raw, rel)
     elif base == "pnpm-lock.yaml":
         pkgs = _parse_pnpm(raw, rel)
+    elif base == "bun.lock":
+        pkgs = _parse_bun(raw, rel)
     else:
         try:
             doc = json.loads(raw)
@@ -311,13 +315,133 @@ def _pnpm_resolution(pkg: Package, text: str) -> None:
         pkg.resolved = f"git+{found['repo']}" if not _PNPM_SOURCE.match(found["repo"]) else found["repo"]
 
 
+# bun.lock is JSON with trailing commas, and Bun accepts comments in one. A
+# string is matched first so that neither is taken out of a name or a URL.
+_JSONC_COMMENT = re.compile(r'("(?:[^"\\]|\\.)*")|//[^\n]*|/\*.*?\*/', re.S)
+_JSONC_COMMA = re.compile(r'("(?:[^"\\]|\\.)*")|,(?=\s*[}\]])')
+_BUN_NAME = re.compile(r"@[^/]+/[^/]+|[^/]+")
+_BUN_DEP_FIELDS = ("dependencies", "optionalDependencies", "peerDependencies")
+_BUN_HASH = re.compile(r"^sha\d+-.")
+
+
+def read_bun(raw: str) -> dict[str, dict]:
+    """The `workspaces` and well-formed `packages` of a bun.lock, or ValueError."""
+    for noise in (_JSONC_COMMENT, _JSONC_COMMA):
+        raw = noise.sub(lambda m: m.group(1) or "", raw)
+    doc = json.loads(raw)
+    tables = [doc.get(key) if isinstance(doc, dict) else None for key in ("workspaces", "packages")]
+    workspaces, packages = (table if isinstance(table, dict) else {} for table in tables)
+    return {
+        "workspaces": {k: w for k, w in workspaces.items() if isinstance(w, dict)},
+        "packages": {k: e for k, e in packages.items() if isinstance(e, list) and e and isinstance(e[0], str)},
+    }
+
+
+def bun_coord(entry: list) -> tuple[str, str]:
+    """Split `name@1.2.3` or `name@github:user/repo#sha`. The name is the real
+    one, where the key of an aliased entry is the alias."""
+    at = entry[0].find("@", 1)
+    return (entry[0][:at], entry[0][at + 1:]) if at > 0 else (entry[0], "")
+
+
+def bun_dependencies(entry: list) -> set[str]:
+    info = next((part for part in entry[1:] if isinstance(part, dict)), {})
+    return {name for field in _BUN_DEP_FIELDS for name in info.get(field) or {}}
+
+
+def bun_resolve(base: str, name: str, packages: dict) -> str | None:
+    """The key `name` resolves to from `base`. Keys nest the way node_modules
+    does, `debug/ms` being the copy of ms inside debug."""
+    names = _BUN_NAME.findall(base)
+    while True:
+        key = "/".join([*names, name])
+        if key in packages:
+            return key
+        if not names:
+            return None
+        names.pop()
+
+
+def _parse_bun(raw: str, rel: str) -> list[Package]:
+    try:
+        doc = read_bun(raw)
+    except ValueError:
+        return []
+    packages = doc["packages"]
+
+    wanted: dict[bool, set[str | None]] = {False: set(), True: set()}
+    for path, member in doc["workspaces"].items():
+        base = str(member.get("name") or "") if path else ""
+        for field in (*_BUN_DEP_FIELDS, "devDependencies"):
+            keys = {bun_resolve(base, name, packages) for name in member.get(field) or {}}
+            wanted[field == "devDependencies"] |= keys
+
+    out: list[Package] = []
+    for key, entry in packages.items():
+        name, source = bun_coord(entry)
+        if source.startswith(("workspace:", "root:")):
+            continue  # part of this project, not something fetched
+        pkg = Package(
+            ecosystem="npm",
+            name=name,
+            integrity=entry[-1] if isinstance(entry[-1], str) and _BUN_HASH.match(entry[-1]) else None,
+            direct=key in wanted[False] or key in wanted[True],
+            dev=key in wanted[True] and key not in wanted[False],
+            origin=rel,
+            meta={"installed": _bun_installed(key, packages), "store": re.sub(r"[/\\:#?]", "+", entry[0])},
+        )
+        if len(entry) > 1 and isinstance(entry[1], str):
+            # Only a registry package has a string here: where its tarball is,
+            # left empty for the default registry.
+            pkg.version, pkg.resolved = source or None, entry[1] or None
+        elif source.startswith(("git+", "github:")):
+            pkg.resolved, pkg.meta["vcs"] = source, True
+        else:
+            pkg.resolved = source if _PNPM_SOURCE.match(source) else f"file:{source}"
+        if any(isinstance(part, dict) and part.get("hasInstallScript") for part in entry):
+            pkg.meta["hasInstallScript"] = True
+        out.append(pkg)
+    return out
+
+
+def _bun_installed(key: str, packages: dict) -> str:
+    """Where a hoisted install puts an entry, relative to the lockfile."""
+    names = _BUN_NAME.findall(key)
+    parts = []
+    if len(names) > 1 and names[0] in packages:
+        kind, _, member = bun_coord(packages[names[0]])[1].partition(":")
+        if kind == "workspace":
+            parts, names = [member], names[1:]
+    for name in names:
+        parts += ["node_modules", *name.split("/")]
+    return os.path.join(*parts)
+
+
+_BUN_PEER_HASH = re.compile(r"\+[0-9a-f]{16}$")
+
+
+def _bun_store(nm: str) -> dict[str, str]:
+    """Bun's isolated installs keep each package under node_modules/.bun, in a
+    folder named after what it resolved to, and link only direct ones above."""
+    store = os.path.join(nm, ".bun")
+    try:
+        return {_BUN_PEER_HASH.sub("", d): os.path.join(store, d, "node_modules") for d in sorted(os.listdir(store))}
+    except OSError:
+        return {}
+
+
 def _attach_installed(pkgs: list[Package], project_dir: str) -> None:
     """Pull real install scripts off disk when node_modules exists."""
     nm = os.path.join(project_dir, "node_modules")
     if not os.path.isdir(nm):
         return
+    store = _bun_store(nm)
     for pkg in pkgs:
         pdir = os.path.join(nm, *pkg.name.split("/"))
+        if "installed" in pkg.meta:
+            pdir = os.path.join(project_dir, pkg.meta["installed"])
+            if not os.path.isdir(pdir) and pkg.meta["store"] in store:
+                pdir = os.path.join(store[pkg.meta["store"]], *pkg.name.split("/"))
         manifest = os.path.join(pdir, "package.json")
         if not os.path.isfile(manifest):
             continue
