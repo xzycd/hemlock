@@ -37,6 +37,14 @@ and newly used publisher accounts. It reports linked packages as one campaign.
   JSON, SARIF and Markdown still carry the full evidence.
 - Wrapped lines no longer break inside hyphenated flags such as
   `--extra-index-url`, and registry links percent-encode package names.
+- Added a composite GitHub Action, so a workflow can use
+  `xzycd/hemlock@v0.9.0`. It runs from its own checkout, writes a job summary,
+  and can upload SARIF.
+- Added pre-commit hooks: `hemlock` judges what a commit adds, `hemlock-scan`
+  scans the whole tree. Both run only when a manifest changes.
+- The README now shows real scan and check output, rendered to SVG by
+  `tools/screens.py`. A test fails when the images drift from the output.
+- Dependabot now bumps the CodeQL actions in one pull request.
 
 Payload and host comparison require `node_modules` on disk. A lockfile alone
 has no source code to compare.

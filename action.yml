@@ -1,0 +1,113 @@
+name: hemlock-scan
+description: Flag npm and PyPI dependencies that behave like a supply-chain attack. Static, offline by default.
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  path:
+    description: "Directory to scan."
+    default: .
+  mode:
+    description: "`scan` judges the whole tree. `diff` judges only what changed since `base`."
+    default: scan
+  base:
+    description: "Git revision `diff` compares against. On a pull request it defaults to the base branch, which needs `fetch-depth: 0` on checkout."
+    default: ""
+  online:
+    description: "Add the registry, provenance and OSV checks. Talks to public npm, PyPI and osv.dev only."
+    default: "false"
+  fail-on:
+    description: "Fail the step when a finding reaches this severity. One of low, medium, high, critical, never."
+    default: high
+  format:
+    description: "Format of the report printed to the log. One of terminal, markdown, json, sarif."
+    default: terminal
+  summary:
+    description: "Write a Markdown report to the job summary."
+    default: "true"
+  sarif:
+    description: "Upload a SARIF report to code scanning. The job needs `security-events: write`."
+    default: "false"
+
+outputs:
+  exit-code:
+    description: "0 when the threshold is clear, 1 when a finding reaches it, 2 when hemlock could not run."
+    value: ${{ steps.report.outputs.status }}
+  sarif:
+    description: "Path of the SARIF report, when `sarif` is on."
+    value: ${{ steps.report.outputs.sarif }}
+
+runs:
+  using: composite
+  steps:
+    # update-environment off, so the caller's own Python setup is left alone.
+    - id: python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+        update-environment: false
+
+    # Run from this action's checkout rather than installing from PyPI, so the
+    # ref a workflow pins is exactly the code that runs, and nothing is
+    # fetched from a registry to do it.
+    - id: report
+      shell: bash
+      env:
+        HEMLOCK_PYTHON: ${{ steps.python.outputs.python-path }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_ONLINE: ${{ inputs.online }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_SUMMARY: ${{ inputs.summary }}
+        INPUT_SARIF: ${{ inputs.sarif }}
+      run: |
+        set -euo pipefail
+        trap 'echo "status=${status:-$?}" >> "$GITHUB_OUTPUT"' EXIT
+        hemlock() { PYTHONPATH="$GITHUB_ACTION_PATH" "$HEMLOCK_PYTHON" -m hemlock "$@"; }
+        case "$INPUT_MODE" in
+          scan) args=(scan "$INPUT_PATH") ;;
+          diff)
+            base="$INPUT_BASE"
+            if [ -z "$base" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then base="origin/$GITHUB_BASE_REF"; fi
+            if [ -z "$base" ]; then
+              echo "::error::mode diff needs a base revision outside a pull request"
+              exit 2
+            fi
+            args=(diff --since "$base" --path "$INPUT_PATH") ;;
+          *)
+            echo "::error::mode must be scan or diff, got '$INPUT_MODE'"
+            exit 2 ;;
+        esac
+        if [ "$INPUT_ONLINE" = "true" ]; then args+=(--online); fi
+
+        # These want the file, not the verdict.
+        if [ "$INPUT_SUMMARY" = "true" ]; then
+          hemlock "${args[@]}" --format markdown --fail-on never >> "$GITHUB_STEP_SUMMARY"
+        fi
+        if [ "$INPUT_SARIF" = "true" ]; then
+          hemlock "${args[@]}" --format sarif --fail-on never > "$RUNNER_TEMP/hemlock.sarif"
+          echo "sarif=$RUNNER_TEMP/hemlock.sarif" >> "$GITHUB_OUTPUT"
+        fi
+
+        color=never
+        if [ "$INPUT_FORMAT" = "terminal" ]; then color=always; fi
+        status=0
+        hemlock "${args[@]}" --format "$INPUT_FORMAT" --fail-on "$INPUT_FAIL_ON" --color "$color" || status=$?
+        if [ "$status" -gt 1 ]; then exit "$status"; fi
+
+    # The verdict waits until the SARIF is uploaded, so a failing scan still
+    # leaves its findings in code scanning.
+    - if: inputs.sarif == 'true'
+      uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4
+      with:
+        sarif_file: ${{ steps.report.outputs.sarif }}
+        category: hemlock
+
+    - if: steps.report.outputs.status == '1'
+      shell: bash
+      run: |
+        echo "::error::hemlock found something at or above the fail-on threshold"
+        exit 1

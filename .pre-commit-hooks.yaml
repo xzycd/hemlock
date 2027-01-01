@@ -1,0 +1,18 @@
+# Judge only what the commit adds or updates, the way a pull request is judged.
+- id: hemlock
+  name: hemlock
+  description: Check the dependencies a commit adds or updates for signs of a supply-chain attack.
+  entry: hemlock diff --since HEAD
+  language: python
+  files: &manifests (^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|Pipfile\.lock|pyproject\.toml|requirements[^/]*\.txt)$
+  pass_filenames: false
+  require_serial: true
+
+- id: hemlock-scan
+  name: hemlock scan
+  description: Scan every dependency in the project whenever a manifest changes.
+  entry: hemlock scan
+  language: python
+  files: *manifests
+  pass_filenames: false
+  require_serial: true
