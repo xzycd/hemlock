@@ -386,6 +386,15 @@ def test_the_exit_line_is_not_drowned_by_findings_that_did_not_cause_it():
     assert text.count("Version is not pinned") == 1
 
 
+def test_the_exit_line_wraps_to_the_terminal(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "80")
+    names = [verdict("HEM701", name=f"package-with-a-long-name-{i}") for i in range(6)]
+    text = fmt.terminal(report_with(*names), ui.Ink(False), fail_on="high")
+    tail = text[text.index("exit 1"):].splitlines()[:3]
+    assert all(len(line) <= 80 for line in tail)
+    assert "and 2 more" in text
+
+
 def test_no_exit_line_when_nothing_reaches_the_threshold():
     text = fmt.terminal(crowd("HEM401", 6), ui.Ink(False), fail_on="high")
     assert "exit 1" not in text

@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="856" height="1012" viewBox="0 0 856 1012" role="img" aria-label="hemlock scan examples/compromised-app">
-<rect width="856" height="1012" rx="14" fill="#0b0b10"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="856" height="1056" viewBox="0 0 856 1056" role="img" aria-label="hemlock scan examples/compromised-app">
+<rect width="856" height="1056" rx="14" fill="#0b0b10"/>
 <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="16">
 <text x="44" y="60" fill="#6b6b78">$</text>
 <text x="63.2" y="60" textLength="67.2" fill="#d6d6e0">hemlock</text>
@@ -278,5 +278,20 @@
 <text x="677.6" y="962" fill="#6b6b78">·</text>
 <text x="696.8" y="962" fill="#7a8194">2</text>
 <text x="716" y="962" textLength="28.8" fill="#7a8194">low</text>
+<text x="63.2" y="984" textLength="38.4" font-weight="700" fill="#dd5566">exit</text>
+<text x="111.2" y="984" font-weight="700" fill="#dd5566">1</text>
+<text x="140" y="984" fill="#6b6b78">8</text>
+<text x="159.2" y="984" textLength="76.8" fill="#6b6b78">packages</text>
+<text x="245.6" y="984" textLength="19.2" fill="#6b6b78">at</text>
+<text x="274.4" y="984" textLength="38.4" fill="#6b6b78">high</text>
+<text x="322.4" y="984" textLength="19.2" fill="#6b6b78">or</text>
+<text x="351.2" y="984" textLength="57.6" fill="#6b6b78">above:</text>
+<text x="418.4" y="984" textLength="163.2" fill="#6b6b78">analytics-helper,</text>
+<text x="591.2" y="984" textLength="67.2" fill="#6b6b78">colorz,</text>
+<text x="668" y="984" textLength="115.2" fill="#6b6b78">fs-metadata,</text>
+<text x="140" y="1006" textLength="134.4" fill="#6b6b78">nuxt-icon-set,</text>
+<text x="284" y="1006" textLength="28.8" fill="#6b6b78">and</text>
+<text x="322.4" y="1006" fill="#6b6b78">4</text>
+<text x="341.6" y="1006" textLength="38.4" fill="#6b6b78">more</text>
 </g>
 </svg>

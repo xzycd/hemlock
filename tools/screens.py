@@ -88,13 +88,15 @@ def _package(block: list[str]) -> str | None:
 
 
 def trim_scan(text: str) -> list[list[str]]:
-    """The header and campaign, one critical package, and the tally."""
+    """The header and campaign, one critical package, the tally and the exit
+    line."""
     parts = blocks(text)
     first = next((i for i, b in enumerate(parts) if _package(b)), None)
     chosen = next((b for b in parts if _package(b) == "colorz"), None)
     if first is None or chosen is None:
         raise RuntimeError("the fixture scan no longer has the blocks this screen shows")
-    return parts[:first] + [chosen, parts[-1][:1]]
+    verdict = [line for line in parts[-1] if "hemlock explain" not in ESCAPES.sub("", line)]
+    return parts[:first] + [chosen, verdict]
 
 
 SCREENS = {

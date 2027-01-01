@@ -260,7 +260,9 @@ def _verdict_line(report, ink: Ink, g: dict, w: int, fail_on: str) -> list[str]:
     """
     if not (text := blame_text(report, fail_on)):
         return []
-    return [f"  {ink('exit 1', 'critical', 'bold')}  " + ink(text, "dim")]
+    first, *rest = wrap(text, w - 10)
+    return ([f"  {ink('exit 1', 'critical', 'bold')}  " + ink(first, "dim")]
+            + [" " * 10 + ink(chunk, "dim") for chunk in rest])
 
 
 def blame_text(report, fail_on: str) -> str:
