@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/banner.svg" alt="hemlock" width="820">
+<img src="https://raw.githubusercontent.com/xzycd/hemlock/master/docs/banner.svg" alt="hemlock" width="820">
 
 **Poison hemlock looks like parsley.**
 
@@ -20,7 +20,7 @@ code, obfuscated source, weak lockfile entries, publisher changes, missing
 build provenance, and versions reported as malware. It never executes package
 code, and it works offline unless you ask it not to.
 
-<img src="docs/scan.svg" alt="hemlock scan on the bundled fixture: four packages linked by one install payload, then a typosquat of colors whose install script reads SSH keys" width="820">
+<img src="https://raw.githubusercontent.com/xzycd/hemlock/master/docs/scan.svg" alt="hemlock scan on the bundled fixture: four packages linked by one install payload, then a typosquat of colors whose install script reads SSH keys" width="820">
 
 That is a real scan of `examples/compromised-app`, cut down to the campaign
 and one package. Every result carries the rule, the evidence, the remedy, and
@@ -56,9 +56,9 @@ npm, PyPI, and OSV endpoints. Run `hemlock rules` for the full list and
 An exact malware record is treated as a fact and settles the verdict. Other
 signals are weighted: repeated findings in one category count less after the
 first, and agreement across categories raises the result. A score of 85 or more
-is critical, 60 or more high, 30 or more medium, and anything above zero low. The build fails
-at high by default; change that with `--fail-on low|medium|high|critical|never`
-or in `.hemlock.toml`.
+is critical, 60 or more high, 30 or more medium, and anything above zero low.
+The build fails at high by default; change that with
+`--fail-on low|medium|high|critical|never` or in `.hemlock.toml`.
 
 ### Packages judged together
 
@@ -78,7 +78,7 @@ turns the comparison off.
 `hemlock check` judges package names before they reach a lockfile. Prefix
 Python packages with `pypi:`; anything else is treated as npm.
 
-<img src="docs/check.svg" alt="hemlock check on lodash, colorz and pypi:requsts: two near-miss names flagged medium, lodash clean" width="820">
+<img src="https://raw.githubusercontent.com/xzycd/hemlock/master/docs/check.svg" alt="hemlock check on lodash, colorz and pypi:requsts: two near-miss names flagged medium, lodash clean" width="820">
 
 ## Use
 
@@ -100,7 +100,7 @@ Reports come as terminal text, Markdown, JSON, SARIF, or HTML.
 in a browser or attach to a ticket. Hemlock finds npm and Python manifests
 anywhere below the directory you give it, including lockfiles and
 requirements files, and reads installed source under `node_modules` or a local
-virtual environment without following symlinks.
+virtual environment without following symlinked source files.
 
 `hemlock diff` also compares two manifest files directly. `hemlock history`
 reads lockfiles back through the mainline git history and shows when each
@@ -189,7 +189,7 @@ correlate = true
 rule = "HEM201"
 package = "esbuild"
 reason = "compiles a reviewed native binary during installation"
-expires = "2027-01-01"
+expires = "2028-01-01"
 ```
 
 Expired suppressions are reported instead of applied. Invalid configuration is
