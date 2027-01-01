@@ -165,6 +165,14 @@ def make(tmp_path, name, body=PAYLOAD, hook="node ./setup.js", **meta) -> Packag
 # --------------------------------------------------------------------------
 
 
+def test_a_hook_npm_never_runs_is_not_read(tmp_path):
+    pkgs = [make(tmp_path, name) for name in ("alpha", "beta")]
+    for pkg in pkgs:
+        pkg.scripts = {"prepare": "node ./setup.js"}
+        pkg.resolved = f"https://registry.npmjs.org/{pkg.name}/-/{pkg.name}-1.0.0.tgz"
+    assert camp.correlate(pkgs) == []
+
+
 def test_repacked_copies_land_in_one_campaign(tmp_path):
     pkgs = [make(tmp_path, "alpha"),
             make(tmp_path, "beta", rename(PAYLOAD, "q")),

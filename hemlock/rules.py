@@ -316,9 +316,9 @@ _DECODE_EXEC = re.compile(
 )
 
 
-def _hooks(pkg: Package) -> dict[str, str]:
+def install_hooks(pkg: Package) -> dict[str, str]:
     keys = GIT_HOOK_KEYS if _off_registry(pkg) else HOOK_KEYS
-    return {k: v for k, v in pkg.scripts.items() if k in keys}
+    return {k: v for k, v in (pkg.scripts or {}).items() if k in keys}
 
 
 @rule(
@@ -345,7 +345,7 @@ def _hooks(pkg: Package) -> dict[str, str]:
     """,
 )
 def install_hook(pkg: Package, ctx: Context):
-    hooks = _hooks(pkg)
+    hooks = install_hooks(pkg)
     if hooks:
         yield ", ".join(f"{k}: {_clip(v)}" for k, v in hooks.items())
     elif pkg.meta.get("hasInstallScript"):
@@ -374,7 +374,7 @@ def install_hook(pkg: Package, ctx: Context):
     """,
 )
 def hook_fetches_and_runs(pkg: Package, ctx: Context):
-    for name, body in _hooks(pkg).items():
+    for name, body in install_hooks(pkg).items():
         if _FETCH_RUN.search(body):
             yield f"{name}: {_clip(body)}"
 
@@ -395,7 +395,7 @@ def hook_fetches_and_runs(pkg: Package, ctx: Context):
     """,
 )
 def hook_decodes_payload(pkg: Package, ctx: Context):
-    for name, body in _hooks(pkg).items():
+    for name, body in install_hooks(pkg).items():
         if _DECODE_EXEC.search(body):
             yield f"{name}: {_clip(body)}"
 
@@ -422,7 +422,7 @@ def hook_decodes_payload(pkg: Package, ctx: Context):
     """,
 )
 def hook_reads_credentials(pkg: Package, ctx: Context):
-    for name, body in _hooks(pkg).items():
+    for name, body in install_hooks(pkg).items():
         hits = [p for p in CREDENTIAL_PATHS if p.lower() in body.lower()]
         if hits:
             yield f"{name} references {', '.join(sorted(set(hits))[:4])}"
@@ -432,7 +432,7 @@ def hook_reads_credentials(pkg: Package, ctx: Context):
     "HEM205",
     title="Runs code at every Python start",
     category="install",
-    weight=50,
+    weight=60,
     explain="""
     A `.pth` file in the project's virtual environment does more than import
     a module. Python's `site` module reads every `.pth` file in site-packages
@@ -559,8 +559,9 @@ def entropy(s: str) -> float:
     weight=35,
     explain="""
     A file in this package spells out ordinary text in hex escapes, carries
-    the numbered `_0x` names an obfuscator leaves behind, or holds a long
-    high-entropy string that is not an embedded file. None of that comes out
+    the marks an obfuscator leaves behind (numbered `_0x` names, `!![]` for
+    true, lookups by hex index), or holds high-entropy data, whole or cut into
+    many strings, that is not a WebAssembly module. None of that comes out
     of a minifier. A bundle shortens names rather than numbering them, a data
     table is long without being hidden, and a Unicode table escapes characters
     that have no plain form. Writing `require` as `\\x72\\x65...` has no
@@ -584,26 +585,28 @@ def obfuscated_source(pkg: Package, ctx: Context):
 
 
 _ESCAPE = re.compile(r"\\x([0-9a-fA-F]{2})|\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})")
-_HEX_NAME = re.compile(r"\b_0x[0-9a-f]{4,}\b")
+_OBFUSCATOR_MARK = re.compile(r"\b_0x[0-9a-f]{4,}\b|!!\[\]")
+_HEX_LOOKUP = re.compile(r"\b[A-Za-z_$][\w$]{0,3}\(-?0x[0-9a-f]+[,)]")
 _BLOB = re.compile(r"['\"][A-Za-z0-9+/=_-]{500,}['\"]")
-# What packages embed as base64 on purpose: WebAssembly, archives, images and
-# fonts. Each announces itself in its first bytes.
-_EMBEDDED = (b"\x00asm", b"PK\x03\x04", b"\x1f\x8b", b"\x89PNG", b"GIF8", b"\xff\xd8\xff", b"wOFF", b"wOF2")
+_FRAGMENT = re.compile(r"(?<=['\"])(?=[^'\"]*[A-Z])(?=[^'\"]*[a-z])(?=[^'\"]*[0-9])[A-Za-z0-9+/]{8,499}={0,2}(?=['\"])")
 
 
 def _unreadable(rel: str, text: str) -> str:
     """Why a file reads as hidden rather than merely compact, or nothing.
 
-    Measured across sixty thousand installed files, no bundle, minified build
-    or lookup table spelled out more than a hundred printable characters in
-    escapes or used ten `_0x` names, so those two hold wherever a file sits.
+    Measured across seventy thousand installed files, no bundle, minified
+    build or lookup table spelled out more than a hundred printable characters
+    in escapes, carried ten obfuscator marks or made thirty lookups by hex
+    index, so those hold wherever a file sits.
     """
     spelled = sum(1 for m in _ESCAPE.finditer(text) if 0x20 <= int(m.group(m.lastindex), 16) < 0x7F)
     if spelled > 200 and spelled * 4 > len(text) * 0.15:
         return f"{spelled} escapes spelling out printable text"
 
-    if (names := len(_HEX_NAME.findall(text))) >= 10:
-        return f"{names} obfuscator-numbered _0x names"
+    if (marks := len(_OBFUSCATOR_MARK.findall(text))) >= 10:
+        return f"{marks} obfuscator marks such as _0x names"
+    if (lookups := len(_HEX_LOOKUP.findall(text))) >= 30:
+        return f"{lookups} string lookups by hex index"
 
     # Bundlers inline workers and data as base64, so a blob in build output
     # proves nothing.
@@ -612,17 +615,48 @@ def _unreadable(rel: str, text: str) -> str:
     if rel.endswith((".min.js", ".min.ts")):
         return ""
     for blob in _BLOB.findall(text):
-        if entropy(blob) > 4.5 and not _embedded_file(blob[1:-1]):
+        if entropy(blob) > 4.5 and not _webassembly(blob[1:-1]):
             return f"{len(blob)}-char blob, entropy {entropy(blob):.1f}"
+
+    fragments = _FRAGMENT.findall(text)
+    joined = "".join(fragments)
+    if len(fragments) >= 20 and len(joined) >= 500 and len(joined) * 10 > len(text) and entropy(joined) > 4.5:
+        return f"{len(joined)} characters of encoded data cut into {len(fragments)} strings"
     return ""
 
 
-def _embedded_file(blob: str) -> bool:
+_URL_SAFE = str.maketrans("-_", "+/")
+
+
+def _webassembly(blob: str) -> bool:
+    """Whether a base64 string is a WebAssembly module from end to end.
+
+    Parsers ship as embedded modules often enough to need the exemption. The
+    sections have to add up to exactly the length of the data, because the
+    first bytes alone are something any payload can be given. Archives get no
+    exemption: what they carry is as hidden as any other blob.
+    """
     try:
-        head = base64.b64decode(blob[:16], altchars=b"-_")
+        data = base64.b64decode(blob.translate(_URL_SAFE) + "=" * (-len(blob) % 4))
     except (binascii.Error, ValueError):
         return False
-    return head.startswith(_EMBEDDED)
+    if not data.startswith(b"\x00asm\x01\x00\x00\x00"):
+        return False
+    at = 8
+    while at < len(data):
+        if data[at] > 13:
+            return False
+        at, size, shift = at + 1, 0, 0
+        while True:
+            if at >= len(data) or shift > 28:
+                return False
+            byte = data[at]
+            size |= (byte & 0x7F) << shift
+            at, shift = at + 1, shift + 7
+            if byte < 0x80:
+                break
+        at += size
+    return at == len(data) and at > 8
 
 
 @rule(
@@ -663,6 +697,14 @@ _CONSTANT_ARGS = re.compile(r"\s*(?:(?:\"\"|''|``)\s*(?:,\s*)?)*")
 # as `require(path)`, and builds nothing else.
 _MODULE_LOAD = re.compile(r"\s*`import\(\$\{[^`]*\}\)`\s*")
 _LITERAL_START = re.compile(r"[\"'`/#]")
+# A literal program is fixed, which is not the same as harmless. One that
+# reaches for a process, the network or a second decoder still counts.
+_LIVE_LITERAL = re.compile(
+    r"child_process|\bexec(?:File)?(?:Sync)?\s*\(|\bspawn|https?:|\bfetch\s*\(|XMLHttpRequest|WebSocket"
+    r"|require\s*\(\s*\\?['\"`](?:node:)?(?:https?|net|tls|dns|dgram|vm)\b"
+    r"|\batob\b|Buffer\.from|b64decode|\beval\s*\(|\b(?:subprocess|urllib|socket)\.|import\s+(?:subprocess|urllib|socket)\b|os\.system"
+    r"|\\x[0-9a-fA-F]{2}|\\u00"
+)
 
 
 def _fixed_code(code: str, site: re.Match) -> bool:
@@ -689,6 +731,9 @@ def _arguments(code: str, start: int) -> str | None:
 
 def _code_view(text: str, js: bool) -> str:
     """The source with comments dropped and plain string literals emptied.
+
+    A literal that would do harm if it were run is left as `"!"`, so a caller
+    asking whether an argument is fixed can tell the two apart.
 
     Code quoted in a string is not code this file runs, and a call written in
     a comment is not a call. A literal with interpolation keeps its text,
@@ -726,7 +771,7 @@ def _code_view(text: str, js: bool) -> str:
                 continue
             prefix = text[max(0, j - 2):j].lower()
             interpolated = "${" in literal if js else "f" in prefix and prefix[-1:].isalpha()
-            out.append(literal if interpolated else ch * 2)
+            out.append(literal if interpolated else f"{ch}!{ch}" if _LIVE_LITERAL.search(literal) else ch * 2)
             i = k
     out.append(text[i:])
     return "".join(out)

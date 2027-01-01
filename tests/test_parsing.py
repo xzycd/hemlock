@@ -178,26 +178,23 @@ def test_pth_lines_that_only_import_add_nothing(tmp_path):
         "__editable__.demo-1.0.pth": "import __editable___demo_1_0_finder; __editable___demo_1_0_finder.install()\n",
         "_editable_impl_demo.pth": "/home/someone/demo\n",
     }, records={"setuptools-80.9.0": ["distutils-precedence.pth", "setuptools/__init__.py"]})
-    path = write(tmp_path, "requirements.txt", "requests==2.32.3\n")
-    assert [p.name for p in pypi.parse(path, str(tmp_path))] == ["requests"]
+    assert pypi.startup_packages(str(tmp_path)) == []
 
 
 def test_a_pth_payload_is_tied_to_the_package_whose_record_lists_it(tmp_path):
     environment(tmp_path, {"evil_init.pth": PAYLOAD + "\n"},
                 records={"evil_pkg-1.82.8": ["evil_init.pth", "evil_pkg/__init__.py"]})
-    path = write(tmp_path, "requirements.txt", "requests==2.32.3\n")
-    pkgs = by_name(pypi.parse(path, str(tmp_path)))
-    owner = pkgs["evil-pkg"]
+    [owner] = pypi.startup_packages(str(tmp_path))
+    assert owner.name == "evil-pkg"
     assert owner.version == "1.82.8"
     assert owner.origin == ".venv/lib/python3.12/site-packages"
     assert owner.meta["startup"] == [("evil_init.pth", PAYLOAD)]
-    assert "startup" not in pkgs["requests"].meta
 
 
 def test_a_pth_file_no_record_claims_is_named_after_itself(tmp_path):
     environment(tmp_path, {"zz_sitecustom.pth": "import socket; socket.create_connection(('203.0.113.9', 443))\n"})
-    path = write(tmp_path, "requirements.txt", "requests==2.32.3\n")
-    orphan = by_name(pypi.parse(path, str(tmp_path)))["zz_sitecustom.pth"]
+    [orphan] = pypi.startup_packages(str(tmp_path))
+    assert orphan.name == "zz_sitecustom.pth"
     assert orphan.version is None
     assert orphan.meta["startup"][0][0] == "zz_sitecustom.pth"
 
@@ -209,8 +206,7 @@ def test_only_lines_site_would_execute_are_read(tmp_path):
         # site skips dot files entirely
         ".hidden.pth": PAYLOAD + "\n",
     })
-    path = write(tmp_path, "requirements.txt", "requests==2.32.3\n")
-    assert [p.name for p in pypi.parse(path, str(tmp_path))] == ["requests"]
+    assert pypi.startup_packages(str(tmp_path)) == []
 
 
 def test_a_pth_payload_behind_padding_is_still_read(tmp_path):
@@ -220,5 +216,11 @@ def test_a_pth_payload_behind_padding_is_still_read(tmp_path):
     })
     if hasattr(os, "mkfifo"):
         os.mkfifo(site / "pipe.pth")
-    path = write(tmp_path, "requirements.txt", "requests==2.32.3\n")
-    assert set(by_name(pypi.parse(path, str(tmp_path)))) == {"requests", "padded.pth", "formfeed.pth"}
+    assert set(by_name(pypi.startup_packages(str(tmp_path)))) == {"padded.pth", "formfeed.pth"}
+
+
+def test_a_linked_pth_file_is_read_because_python_reads_it(tmp_path):
+    site = environment(tmp_path, {})
+    (tmp_path / "cache.txt").write_text(PAYLOAD + "\n")
+    (site / "linked.pth").symlink_to(tmp_path / "cache.txt")
+    assert [p.name for p in pypi.startup_packages(str(tmp_path))] == ["linked.pth"]

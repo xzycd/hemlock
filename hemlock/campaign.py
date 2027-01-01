@@ -131,8 +131,9 @@ def _same_owner(a: Package, b: Package) -> bool:
 
 
 def install_commands(pkg: Package) -> list[str]:
-    hooks = ("preinstall", "install", "postinstall", "prepare", "prepublish")
-    return [str(v) for k, v in (pkg.scripts or {}).items() if k in hooks and v]
+    from .rules import install_hooks  # rules imports this module
+
+    return [str(v) for v in install_hooks(pkg).values() if v]
 
 
 def install_reachable(pkg: Package) -> list[str]:

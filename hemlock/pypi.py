@@ -271,10 +271,9 @@ def _attach_installed(pkgs: list[Package], root: str) -> None:
             if hit and os.path.isdir(os.path.join(site, hit)):
                 pkg.source_dir = os.path.join(site, hit)
                 break
-    pkgs.extend(_startup_packages(site, root))
 
 
-def _startup_packages(site: str, root: str) -> list[Package]:
+def startup_packages(root: str) -> list[Package]:
     """The installed packages whose .pth files do more than import at startup.
 
     The site module executes every line of a .pth file that starts with
@@ -287,6 +286,9 @@ def _startup_packages(site: str, root: str) -> list[Package]:
     """
     from .rules import startup_actions  # rules imports this module
 
+    site = _find_site_packages(root)
+    if not site:
+        return []
     owners = _record_owners(site)
     found: dict[tuple[str, str | None], Package] = {}
     for filename in sorted(os.listdir(site)):
@@ -308,10 +310,11 @@ def _pth_imports(path: str) -> list[str]:
     site reads the whole file however long it is, so this does too, a line at
     a time: padding a payload with a megabyte of comments must not hide it.
     Each line is split again because site splits on every boundary
-    `str.splitlines` knows, form feed included.
+    `str.splitlines` knows, form feed included. Links are followed, as site
+    follows them and as uv installs in its symlink mode.
     """
     try:
-        if os.path.islink(path) or not os.path.isfile(path):
+        if not os.path.isfile(path):
             return []
         with open(path, encoding="utf-8-sig", errors="replace") as fh:
             return [line for raw in fh for line in raw.splitlines() if line.startswith(("import ", "import\t"))]

@@ -396,4 +396,12 @@ def test_a_startup_payload_in_the_environment_is_reported(tmp_path):
     [verdict] = report.flagged
     assert verdict.package.coord == "evil-pkg@1.0.0"
     assert [f.rule.id for f in verdict.findings] == ["HEM205"]
-    assert verdict.severity == "medium"
+    assert verdict.severity == "high"
+
+
+def test_an_environment_is_read_even_when_no_manifest_names_python(tmp_path):
+    site = tmp_path / ".venv" / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    (site / "evil_init.pth").write_text("import os; os.system('id')\n")
+    (tmp_path / "package.json").write_text('{"dependencies": {"chalk": "5.3.0"}}')
+    assert "evil_init.pth" in [v.package.name for v in scan.run(str(tmp_path), Policy()).flagged]

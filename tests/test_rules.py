@@ -186,6 +186,11 @@ def shipped(tmp_path, files):
     return npm("example", source_dir=str(tmp_path / "pkg"))
 
 
+NOISE = bytes((i * 7919) % 251 for i in range(900))
+# The header, then one custom section whose stated size is its real size.
+WASM = b"\x00asm\x01\x00\x00\x00" + b"\x00\x84\x07" + NOISE
+
+
 class TestObfuscatedSource:
     def test_escapes_that_spell_out_text_are_hidden_code(self, tmp_path):
         hidden = "".join(f"\\x{b:02x}" for b in b"require('child_process').exec(x);" * 10)
@@ -207,9 +212,29 @@ class TestObfuscatedSource:
         assert "_0x" in fires(obfuscated_source, pkg)[0]
 
     def test_an_embedded_file_is_not_a_payload(self, tmp_path):
-        wasm = base64.b64encode(b"\x00asm\x01\x00\x00\x00" + bytes(range(256)) * 3).decode()
+        wasm = base64.b64encode(WASM).decode()
         pkg = shipped(tmp_path, {"lexer.js": f'const bytes="{wasm}";'})
         assert not fires(obfuscated_source, pkg)
+
+    @pytest.mark.parametrize("head", [b"PK\x03\x04", b"\x1f\x8b\x08", b"\x89PNG", b"\x00asm\x01\x00\x00\x00"])
+    def test_borrowed_first_bytes_do_not_hide_a_blob(self, tmp_path, head):
+        disguised = base64.b64encode(head + NOISE).decode()
+        assert "blob" in fires(obfuscated_source, shipped(tmp_path, {"lib.js": f'x="{disguised}";'}))[0]
+
+    def test_a_module_with_a_payload_on_the_end_is_not_a_module(self, tmp_path):
+        padded = base64.b64encode(WASM + NOISE).decode()
+        assert "blob" in fires(obfuscated_source, shipped(tmp_path, {"lib.js": f'x="{padded}";'}))[0]
+
+    def test_a_payload_cut_into_many_strings_is_still_a_payload(self, tmp_path):
+        whole = base64.b64encode(NOISE).decode()
+        parts = ",".join(f"a{i}='{whole[i:i + 24]}'" for i in range(0, len(whole), 24))
+        assert "cut into" in fires(obfuscated_source, shipped(tmp_path, {"index.js": f"var {parts};b(1,2)"}))[0]
+
+    def test_an_obfuscator_without_numbered_names_is_still_seen(self, tmp_path):
+        lookups = ";".join(f"c[a(0x{n:x})](b(0x{n + 9:x}))" for n in range(400, 420))
+        assert "hex index" in fires(obfuscated_source, shipped(tmp_path, {"index.js": lookups}))[0]
+        loops = "while(!![]){try{f()}catch(e){g()}}" * 12
+        assert "obfuscator marks" in fires(obfuscated_source, shipped(tmp_path, {"index.js": loops}))[0]
 
     def test_a_blob_that_is_no_known_format_still_counts(self, tmp_path):
         noise = base64.b64encode(bytes((i * 7919) % 251 for i in range(900))).decode()
@@ -248,6 +273,17 @@ class TestDynamicEval:
     ])
     def test_fixed_or_quoted_code_is_not_built(self, tmp_path, code):
         assert not fires(dynamic_eval, shipped(tmp_path, {"index.js": code}))
+
+    @pytest.mark.parametrize("program", [
+        "require('child_process').execSync('id')",
+        "return require('https').get(u)",
+        "fetch('//collector.invalid')",
+        "eval(atob(process.env.X))",
+        "\\x72\\x65\\x71",
+    ])
+    def test_a_fixed_program_that_does_harm_still_counts(self, tmp_path, program):
+        code = f'eval("{program}");\nnew Function("{program}")();'
+        assert fires(dynamic_eval, shipped(tmp_path, {"index.js": code}))
 
     def test_python_reads_past_docstrings(self, tmp_path):
         doc = '"""Example:\n\n    exec(code + suffix)\n    exec(other + suffix)\n"""\n'
