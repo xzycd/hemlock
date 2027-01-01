@@ -31,12 +31,14 @@ and newly used publisher accounts. It reports linked packages as one campaign.
   and script under a strict Content-Security-Policy, and escapes every name
   and evidence string.
 - Added `--output FILE` for every report format. The exit code is the same
-  as printing the report.
+  as printing the report, and `--output -` prints it.
 - Campaign members in the terminal view now point at their campaign, such as
   `see C1 above, column 1`, instead of repeating its payload and endpoint.
   JSON, SARIF and Markdown still carry the full evidence.
 - Wrapped lines no longer break inside hyphenated flags such as
   `--extra-index-url`, and registry links percent-encode package names.
+- The exit line under the tally wraps to the terminal instead of running
+  off the edge when it names several packages.
 - Added a composite GitHub Action, so a workflow can use
   `xzycd/hemlock@v0.9.0`. It runs from its own checkout, writes a job summary,
   and can upload SARIF.
