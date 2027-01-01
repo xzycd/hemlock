@@ -45,7 +45,10 @@ path = "hemlock/__init__.py"
 packages = ["hemlock"]
 
 [tool.hatch.build.targets.sdist]
-include = ["hemlock", "tests", "examples", "README.md", "LICENSE"]
+include = [
+  "/hemlock", "/tests", "/examples", "/tools", "/docs", "/README.md", "/CHANGELOG.md", "/LICENSE",
+  "/action.yml", "/.pre-commit-hooks.yaml", "/.github",
+]
 
 [tool.ruff]
 line-length = 118

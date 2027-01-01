@@ -3,13 +3,64 @@
 ## 0.9.0
 
 Hemlock now compares installed npm packages for shared install code, hosts,
-and newly used publisher accounts. It reports linked packages as one campaign.
+and newly used publisher accounts, and reports linked packages as one
+campaign. Ordinary packages are flagged far less often, and a scan can be
+written as a single HTML page.
 
 - Added HEM801 to HEM803, campaign output in terminal, Markdown and JSON, and
   `--no-correlate` plus the `correlate` config option.
 - Added an installed fixture whose four packages score low alone and critical
   when their shared payload is found.
 - Added a CI check for that campaign and its severity.
+- Added HEM205 for a `.pth` file in the project's virtual environment that
+  decodes data, builds code, starts a process or opens a connection when
+  Python starts. The finding names the package whose RECORD lists the file.
+  Lines that only import a module, such as the setuptools distutils shim or an
+  editable install's finder, are not reported.
+- Names on the public npm and PyPI download lists no longer trigger the naming
+  rules, and a second edit only counts as a near miss when both names are at
+  least eight characters. `vitest` no longer reads as `vite`.
+- Install scripts, runtime eval, floating ranges and missing provenance now
+  score as background when nothing else is found. Next to any other finding
+  they count in full.
+- `prepare` scripts count only for git dependencies, because npm never runs
+  them for a registry tarball. Campaign checks follow the same rule.
+- `pnpm-lock.yaml` and `uv.lock` are parsed, compared by `hemlock diff`, and
+  checked for missing hashes.
+- HEM104 fires only when the scoped name it resembles is in wide use and the
+  unscoped name is not. `babel-plugin-*` and `vue-*` packages no longer match
+  on their prefix alone.
+- A scope that publishes widely used packages now vouches for every name in
+  it, so `@clerk/nextjs` no longer reads as `next` with an affix.
+- HEM301 looks for escapes that spell out printable text, the marks an
+  obfuscator leaves, and encoded data, whole or cut into many strings. A
+  complete WebAssembly module is exempt. Unicode tables, data files and long
+  minified lines no longer trigger it.
+- HEM302 ignores comments, quoted code, declaration files, and calls that run
+  one harmless fixed string, such as `eval("require")`. A fixed string that
+  starts a process or opens a connection still counts.
+- Added `--format html` to `scan`, `check` and `diff`: one self-contained page
+  with the verdict, the campaign matrix, and each package's evidence, score
+  arithmetic and fix. It loads nothing from the network, pins its only style
+  and script under a strict Content-Security-Policy, and escapes every name
+  and evidence string.
+- Added `--output FILE` for every report format. The exit code is the same
+  as printing the report, and `--output -` prints it.
+- Campaign members in the terminal view now point at their campaign, such as
+  `see C1 above, column 1`, instead of repeating its payload and endpoint.
+  JSON, SARIF and Markdown still carry the full evidence.
+- Wrapped lines no longer break inside hyphenated flags such as
+  `--extra-index-url`, and registry links percent-encode package names.
+- The exit line under the tally wraps to the terminal instead of running
+  off the edge when it names several packages.
+- Added a composite GitHub Action, so a workflow can use
+  `xzycd/hemlock@v0.9.0`. It runs from its own checkout, writes a job summary,
+  and can upload SARIF.
+- Added pre-commit hooks: `hemlock` judges what a commit adds, `hemlock-scan`
+  scans the whole tree. Both run only when a manifest changes.
+- The README now shows real scan and check output, rendered to SVG by
+  `tools/screens.py`. A test fails when the images drift from the output.
+- Dependabot now bumps the CodeQL actions in one pull request.
 
 Payload and host comparison require `node_modules` on disk. A lockfile alone
 has no source code to compare.

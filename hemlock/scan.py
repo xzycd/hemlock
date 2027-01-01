@@ -100,6 +100,11 @@ def collect(root: str) -> tuple[list[str], list[Package]]:
             if found:
                 manifests.append(os.path.relpath(path, root))
                 packages.extend(found)
+    # An environment can sit in a project that declares no Python at all.
+    for pkg in pypi.startup_packages(root):
+        packages.append(pkg)
+        if pkg.origin not in manifests:
+            manifests.append(pkg.origin)
     return manifests, _dedupe(packages)
 
 

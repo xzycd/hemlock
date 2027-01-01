@@ -25,7 +25,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -e ".[dev]"
-      - run: ruff check hemlock tests
+      - run: ruff check hemlock tests tools
       - run: pytest -q
 
   detection:
@@ -114,6 +114,51 @@ jobs:
         with:
           name: hemlock-sarif
           path: hemlock.sarif
+
+  action:
+    # The action as another repository would use it, from this checkout.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: action on the fixture
+        id: fixture
+        uses: ./
+        continue-on-error: true
+        with:
+          path: examples/compromised-app
+          fail-on: critical
+      - name: fixture must fail the action
+        if: steps.fixture.outputs.exit-code != '1'
+        run: |
+          echo "::error::the action passed the known-bad fixture"
+          exit 1
+      - run: |
+          mkdir -p /tmp/clean
+          printf 'requests==2.32.3\n' > /tmp/clean/requirements.txt
+      - name: clean project must pass the action
+        uses: ./
+        with:
+          path: /tmp/clean
+          fail-on: low
+      - run: |
+          git -C /tmp/clean init -q
+          git -C /tmp/clean -c user.name=ci -c user.email=ci@ci add -A
+          git -C /tmp/clean -c user.name=ci -c user.email=ci@ci commit -qm base
+          printf 'requsts==2.28.0\n' >> /tmp/clean/requirements.txt
+      - name: action diff on an added typosquat
+        id: diff
+        uses: ./
+        continue-on-error: true
+        with:
+          path: /tmp/clean
+          mode: diff
+          base: HEAD
+          fail-on: medium
+      - name: diff must fail the action
+        if: steps.diff.outputs.exit-code != '1'
+        run: |
+          echo "::error::the action diff passed an added typosquat"
+          exit 1
 
   live-registry:
     # Kept separate so an upstream outage never blocks a pull request. This is

@@ -467,3 +467,81 @@ def test_the_readme_banner_matches_the_current_brand():
 def test_the_readme_shows_the_banner():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     assert "docs/banner.svg" in open(os.path.join(root, "README.md"), encoding="utf-8").read()
+
+
+# -- the action and the pre-commit hook ------------------------------------
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _run_blocks(text: str) -> list[str]:
+    """Every shell script in a workflow or action file, one string each."""
+    blocks, current, depth = [], None, 0
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        indent = len(line) - len(stripped)
+        if current is not None and (not stripped or indent > depth):
+            current.append(line)
+            continue
+        if current is not None:
+            blocks.append("\n".join(current))
+            current = None
+        if re.match(r"(- )?run:", stripped):
+            depth = indent
+            current = [stripped.split("run:", 1)[1]]
+    if current is not None:
+        blocks.append("\n".join(current))
+    return blocks
+
+
+def test_the_action_never_expands_an_expression_inside_a_script():
+    """`${{ inputs.path }}` in a run block is pasted into the script before
+    bash sees it, so a path with a quote in it becomes code. Inputs go in
+    through env and are read as variables."""
+    text = open(os.path.join(ROOT, "action.yml"), encoding="utf-8").read()
+    scripts = _run_blocks(text)
+    assert len(scripts) >= 2
+    for script in scripts:
+        assert "${{" not in script, script
+
+
+def test_the_action_pins_what_it_uses_and_runs_its_own_checkout():
+    text = open(os.path.join(ROOT, "action.yml"), encoding="utf-8").read()
+    for line in text.splitlines():
+        if "uses:" in line:
+            ref = line.split("@", 1)[-1].split()[0]
+            assert re.fullmatch(r"[0-9a-f]{40}", ref), f"mutable action ref: {line.strip()}"
+    assert "pip install" not in text
+    assert '"$GITHUB_ACTION_PATH"' in text
+
+
+def test_the_action_takes_the_inputs_the_readme_documents():
+    text = open(os.path.join(ROOT, "action.yml"), encoding="utf-8").read()
+    inputs = text.split("\ninputs:\n", 1)[1].split("\noutputs:\n", 1)[0]
+    names = re.findall(r"^  ([a-z-]+):$", inputs, re.M)
+    readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+    assert {"path", "mode", "online", "fail-on", "format"} <= set(names)
+    for name in names:
+        assert f"`{name}`" in readme, f"action input {name} is not in the README"
+
+
+def test_ci_keeps_the_job_names_branch_protection_requires():
+    ci = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
+    security = open(os.path.join(ROOT, ".github", "workflows", "security.yml"), encoding="utf-8").read()
+    assert re.search(r"^  test:$", ci, re.M) and '["3.11", "3.12", "3.13"]' in ci
+    assert re.search(r"^  detection:$", ci, re.M)
+    assert re.search(r"^  codeql:$", security, re.M)
+    assert "uses: ./" in ci
+
+
+def test_the_pre_commit_hooks_fire_on_every_manifest_hemlock_reads():
+    from hemlock import diff
+
+    text = open(os.path.join(ROOT, ".pre-commit-hooks.yaml"), encoding="utf-8").read()
+    pattern = re.compile(re.search(r"files: &manifests (\S+)", text).group(1))
+    for name in [*diff.PARSERS, "requirements-dev.txt"]:
+        assert pattern.search(name) and pattern.search(f"web/{name}"), name
+    for name in ("README.md", "src/package.py", "requirements/notes.md"):
+        assert not pattern.search(name), name
+    entries = re.findall(r"^  entry: (\S+)", text, re.M)
+    assert entries and set(entries) == {"hemlock"}

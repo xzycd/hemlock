@@ -386,6 +386,15 @@ def test_the_exit_line_is_not_drowned_by_findings_that_did_not_cause_it():
     assert text.count("Version is not pinned") == 1
 
 
+def test_the_exit_line_wraps_to_the_terminal(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "80")
+    names = [verdict("HEM701", name=f"package-with-a-long-name-{i}") for i in range(6)]
+    text = fmt.terminal(report_with(*names), ui.Ink(False), fail_on="high")
+    tail = text[text.index("exit 1"):].splitlines()[:3]
+    assert all(len(line) <= 80 for line in tail)
+    assert "and 2 more" in text
+
+
 def test_no_exit_line_when_nothing_reaches_the_threshold():
     text = fmt.terminal(crowd("HEM401", 6), ui.Ink(False), fail_on="high")
     assert "exit 1" not in text
@@ -527,7 +536,8 @@ def test_workflow_actions_are_pinned_to_commits():
     texts.append(cli.WORKFLOW)
     for text in texts:
         for line in text.splitlines():
-            if "uses:" not in line:
+            # `./` is this checkout, which is exactly the version under test.
+            if "uses:" not in line or line.split("uses:", 1)[1].strip().startswith("./"):
                 continue
             ref = line.split("@", 1)[-1].split()[0]
             assert re.fullmatch(r"[0-9a-f]{40}", ref), f"mutable action ref: {line.strip()}"
@@ -575,3 +585,46 @@ def test_the_generated_workflow_installs_the_name_this_project_publishes(tmp_pat
     for line in install:
         assert distribution in line, f"installs something other than {distribution}: {line.strip()}"
         assert f"=={cli.__version__}" in line, f"generated workflow does not pin hemlock: {line.strip()}"
+
+
+# -- repetition and wrapping ------------------------------------------------
+
+
+def test_campaign_members_point_at_the_campaign_instead_of_repeating_it(result):
+    text = fmt.terminal(result, fmt.Ink(False))
+    assert text.count("separate owners") == 1, "the payload is described once, in the campaign"
+    assert text.count("see C1 above, column 1") == 4
+    assert text.count("campaign 73 + install 18") == 3, "the arithmetic stays on every member"
+    assert text.count("Remove every package named here in one go") == 4, "and so does the fix"
+
+
+def test_machine_formats_keep_the_full_campaign_evidence(result):
+    import json
+    doc = json.loads(fmt.as_json(result))
+    hem801 = [f for r in doc["results"] for f in r["findings"] if f["rule"] == "HEM801"]
+    assert len(hem801) == 4 and all("separate owners" in " ".join(f["evidence"]) for f in hem801)
+    assert fmt.as_sarif(result).count("separate owners") >= 4
+    assert "separate owners" in fmt.as_markdown(result)
+    assert "see C1 above" not in fmt.as_markdown(result) + fmt.as_json(result)
+
+
+def test_a_flag_is_never_split_at_its_hyphens():
+    assert fmt.wrap("Replace the default index with --index-url rather than adding one with "
+                    "--extra-index-url.", 70) == [
+        "Replace the default index with --index-url rather than adding one with",
+        "--extra-index-url.",
+    ]
+
+
+def test_the_fixture_prints_extra_index_url_whole(result, monkeypatch):
+    for cols in (80, 96, 110):
+        monkeypatch.setattr(ui, "columns", lambda cols=cols: cols)
+        text = fmt.terminal(result, fmt.Ink(False))
+        assert "--extra-index-url" in text
+        assert not re.search(r"--extra-(index-)?\n", text)
+
+
+def test_registry_urls_keep_hostile_names_inside_the_path():
+    url = ui.registry_url("npm", 'x" onmouseover=1 \033]8;;', "1 2")
+    assert url.startswith("https://www.npmjs.com/package/")
+    assert '"' not in url and " " not in url and "\033" not in url
