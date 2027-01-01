@@ -1,4 +1,5 @@
 import json
+import os
 
 from hemlock import npm, pypi
 
@@ -210,3 +211,14 @@ def test_only_lines_site_would_execute_are_read(tmp_path):
     })
     path = write(tmp_path, "requirements.txt", "requests==2.32.3\n")
     assert [p.name for p in pypi.parse(path, str(tmp_path))] == ["requests"]
+
+
+def test_a_pth_payload_behind_padding_is_still_read(tmp_path):
+    site = environment(tmp_path, {
+        "padded.pth": "#" + "x" * 2_000_000 + "\n" + PAYLOAD + "\n",
+        "formfeed.pth": "# nothing here\x0c" + PAYLOAD + "\n",
+    })
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(site / "pipe.pth")
+    path = write(tmp_path, "requirements.txt", "requests==2.32.3\n")
+    assert set(by_name(pypi.parse(path, str(tmp_path)))) == {"requests", "padded.pth", "formfeed.pth"}

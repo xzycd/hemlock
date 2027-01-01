@@ -274,9 +274,6 @@ def _attach_installed(pkgs: list[Package], root: str) -> None:
     pkgs.extend(_startup_packages(site, root))
 
 
-_MAX_PTH_BYTES = 1_000_000
-
-
 def _startup_packages(site: str, root: str) -> list[Package]:
     """The installed packages whose .pth files do more than import at startup.
 
@@ -306,15 +303,20 @@ def _startup_packages(site: str, root: str) -> list[Package]:
 
 
 def _pth_imports(path: str) -> list[str]:
-    """The lines of a .pth file that site would execute rather than add to sys.path."""
+    """The lines of a .pth file that site would execute rather than add to sys.path.
+
+    site reads the whole file however long it is, so this does too, a line at
+    a time: padding a payload with a megabyte of comments must not hide it.
+    Each line is split again because site splits on every boundary
+    `str.splitlines` knows, form feed included.
+    """
     try:
-        if os.path.islink(path) or os.path.getsize(path) > _MAX_PTH_BYTES:
+        if os.path.islink(path) or not os.path.isfile(path):
             return []
         with open(path, encoding="utf-8-sig", errors="replace") as fh:
-            lines = fh.read().splitlines()
+            return [line for raw in fh for line in raw.splitlines() if line.startswith(("import ", "import\t"))]
     except OSError:
         return []
-    return [line for line in lines if line.startswith(("import ", "import\t"))]
 
 
 def _record_owners(site: str) -> dict[str, tuple[str, str | None]]:
