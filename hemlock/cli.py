@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import sys
 
 from . import __version__, brand, motion, scan
 from . import baseline as baseline_mod
 from . import history as history_mod
+from . import html as html_mod
 from . import policy as policy_mod
 from . import report as fmt
 from . import update as update_mod
@@ -109,7 +111,8 @@ def _shared(sp) -> None:
     sp.add_argument("--fresh-days", type=_non_negative, metavar="N",
                     help="how new a release counts as fresh (default 14)")
     sp.add_argument("--fail-on", choices=SEVERITY_ORDER + ["never"], help="exit non-zero at this severity")
-    sp.add_argument("--format", choices=["terminal", "markdown", "json", "sarif"], default="terminal")
+    sp.add_argument("--format", choices=["terminal", "markdown", "json", "sarif", "html"], default="terminal")
+    sp.add_argument("--output", metavar="FILE", help="write the report to FILE instead of stdout")
     sp.add_argument("--config", metavar="FILE", help="path to .hemlock.toml")
     sp.add_argument("--color", choices=["auto", "always", "never"], default="auto")
     sp.add_argument("--no-correlate", action="store_true",
@@ -131,6 +134,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     ink = fmt.Ink(fmt.color_depth(args.color), links=fmt.wants_links())
+    # A report bound for a file is judged like a redirect: no colour unless
+    # asked for by name, and never a hyperlink escape.
+    if getattr(args, "output", None):
+        ink = fmt.Ink(fmt.color_depth(args.color, io.StringIO()))
 
     if args.command == "explain":
         rule = RULES.get(args.rule.upper())
@@ -181,7 +188,7 @@ def _launch(args) -> None:
     part of the report: redirect the report and you asked for the report, not
     for five rows of block letters at the top of the file.
     """
-    if args.format != "terminal" or args.no_logo or not sys.stdout.isatty():
+    if args.format != "terminal" or args.no_logo or getattr(args, "output", None) or not sys.stdout.isatty():
         return
     if os.environ.get("HEMLOCK_NO_LOGO"):
         return
@@ -211,6 +218,24 @@ def _distinguish(a: str, b: str) -> tuple[str, str]:
     while depth < max(len(pa), len(pb)) and pa[-depth:] == pb[-depth:]:
         depth += 1
     return os.sep.join(pa[-depth:]), os.sep.join(pb[-depth:])
+
+
+def _deliver(args, text: str) -> bool:
+    """Print the report, or write it to --output. The exit code is decided
+    by the findings either way; only a file that cannot be written changes
+    it."""
+    if not args.output:
+        print(text)
+        return True
+    try:
+        with open(args.output, "w", encoding="utf-8") as fh:
+            fh.write(text if text.endswith("\n") else text + "\n")
+    except OSError as exc:
+        print(f"hemlock: could not write the report to {args.output}: {exc.strerror or exc}", file=sys.stderr)
+        return False
+    if sys.stderr.isatty():
+        print(f"  report written to {args.output}", file=sys.stderr)
+    return True
 
 
 def _exit_code(report, fail_on: str) -> int:
@@ -248,17 +273,21 @@ def _scan(args, ink: fmt.Ink) -> int:
         baseline_mod.apply(report, known)
 
     if args.format == "json":
-        print(fmt.as_json(report))
+        text = fmt.as_json(report)
     elif args.format == "sarif":
-        print(fmt.as_sarif(report))
+        text = fmt.as_sarif(report)
     elif args.format == "markdown":
-        print(fmt.as_markdown(report))
+        text = fmt.as_markdown(report)
+    elif args.format == "html":
+        text = html_mod.as_html(report, fail_on, show_all=args.all)
     else:
         if not report.manifests:
             print(f"\n  no npm or Python manifests under {args.path}\n", file=sys.stderr)
             return 0
-        print(fmt.terminal(report, ink, show_all=args.all, fail_on=fail_on))
+        text = fmt.terminal(report, ink, show_all=args.all, fail_on=fail_on)
 
+    if not _deliver(args, text):
+        return 2
     return _exit_code(report, fail_on)
 
 
@@ -343,18 +372,22 @@ def _check(args, ink: fmt.Ink) -> int:
         if ticker:
             ticker.stop()
 
+    # Always list every package asked about, clean ones included. Naming a
+    # package is the question; "nothing flagged" without saying which of the
+    # three you meant is not an answer to it.
     if args.format == "json":
-        print(fmt.as_json(report))
+        text = fmt.as_json(report)
     elif args.format == "sarif":
-        print(fmt.as_sarif(report))
+        text = fmt.as_sarif(report)
     elif args.format == "markdown":
-        print(fmt.as_markdown(report))
+        text = fmt.as_markdown(report)
+    elif args.format == "html":
+        text = html_mod.as_html(report, fail_on, show_all=True)
     else:
-        # Always list every package asked about, clean ones included. Naming a
-        # package is the question; "nothing flagged" without saying which of
-        # the three you meant is not an answer to it.
-        print(fmt.terminal(report, ink, show_all=True, fail_on=fail_on))
+        text = fmt.terminal(report, ink, show_all=True, fail_on=fail_on)
 
+    if not _deliver(args, text):
+        return 2
     return _exit_code(report, fail_on)
 
 
@@ -414,14 +447,18 @@ def _diff(args, ink: fmt.Ink) -> int:
             ticker.stop()
 
     if args.format == "json":
-        print(fmt.as_json_diff(report))
+        text = fmt.as_json_diff(report)
     elif args.format == "sarif":
-        print(fmt.as_sarif(report))
+        text = fmt.as_sarif(report)
     elif args.format == "markdown":
-        print(fmt.as_markdown_diff(report))
+        text = fmt.as_markdown_diff(report)
+    elif args.format == "html":
+        text = html_mod.as_html_diff(report, fail_on)
     else:
-        print(fmt.terminal_diff(report, ink))
+        text = fmt.terminal_diff(report, ink)
 
+    if not _deliver(args, text):
+        return 2
     return _exit_code(report, fail_on)
 
 
