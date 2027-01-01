@@ -527,7 +527,8 @@ def test_workflow_actions_are_pinned_to_commits():
     texts.append(cli.WORKFLOW)
     for text in texts:
         for line in text.splitlines():
-            if "uses:" not in line:
+            # `./` is this checkout, which is exactly the version under test.
+            if "uses:" not in line or line.split("uses:", 1)[1].strip().startswith("./"):
                 continue
             ref = line.split("@", 1)[-1].split()[0]
             assert re.fullmatch(r"[0-9a-f]{40}", ref), f"mutable action ref: {line.strip()}"
