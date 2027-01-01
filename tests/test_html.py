@@ -47,7 +47,7 @@ def test_hostile_text_is_escaped_everywhere():
 
 def test_no_report_text_reaches_the_script_block():
     doc = page.as_html(hostile_report())
-    script = re.search(r"<script>(.*?)</script>", doc, re.S).group(1)
+    script = doc.split("<script>")[1].split("</script>")[0]
     assert script == page.SCRIPT
 
 
@@ -87,7 +87,7 @@ def test_the_policy_is_strict_and_pins_the_inline_blocks(fixture_page):
     assert "unsafe-inline" not in policy and "unsafe-eval" not in policy
     assert "base-uri 'none'" in policy and "form-action 'none'" in policy
     style = re.search(r"<style>(.*?)</style>", fixture_page, re.S).group(1)
-    script = re.search(r"<script>(.*?)</script>", fixture_page, re.S).group(1)
+    script = fixture_page.split("<script>")[1].split("</script>")[0]
     assert f"style-src '{_sha(style)}'" in policy
     assert f"script-src '{_sha(script)}'" in policy
 
