@@ -5,6 +5,12 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # init, analyze and upload-sarif have to move together. Bumped one at a
+    # time, each pull request fails on the version mismatch.
+    groups:
+      codeql:
+        patterns:
+          - "github/codeql-action*"
 
   - package-ecosystem: pip
     directory: /
