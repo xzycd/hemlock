@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from dataclasses import dataclass, field
 
@@ -97,9 +96,8 @@ def collect(root: str) -> tuple[list[str], list[Package]]:
     for module in (npm, pypi):
         for path in module.find_manifests(root):
             found = module.parse(path, root)
-            if found:
-                manifests.append(os.path.relpath(path, root))
-                packages.extend(found)
+            manifests.extend(dict.fromkeys(p.origin for p in found))
+            packages.extend(found)
     # An environment can sit in a project that declares no Python at all.
     for pkg in pypi.startup_packages(root):
         packages.append(pkg)
@@ -109,10 +107,14 @@ def collect(root: str) -> tuple[list[str], list[Package]]:
 
 
 def _dedupe(packages: list[Package]) -> list[Package]:
-    """A lockfile can list the same package at the same version many times."""
+    """A lockfile can list the same package at the same version many times.
+
+    Copies that came from somewhere else, or that carry another hash, are not
+    the same package. Folding them together hides the one that was planted.
+    """
     seen: dict[tuple, Package] = {}
     for p in packages:
-        key = (p.ecosystem, p.name, p.version, p.origin)
+        key = (p.ecosystem, p.name, p.version, p.origin, p.resolved, p.integrity)
         if key in seen:
             seen[key].direct = seen[key].direct or p.direct
         else:
@@ -123,7 +125,13 @@ def _dedupe(packages: list[Package]) -> list[Package]:
 def run(root: str, policy: Policy, online: bool = False, progress=None) -> Report:
     started = time.perf_counter()
     manifests, packages = collect(root)
+    # A package.json that does not parse is as often a template as a mistake,
+    # so it gets a warning. HEM406 reports the same thing about a lockfile.
+    skipped = [p for p in packages if p.meta.get("unreadable") and not p.meta["lockfile"]]
+    packages = [p for p in packages if p not in skipped] if skipped else packages
     report = Report(root=root, manifests=manifests, packages=packages, online=online)
+    report.warnings += [f"{p.origin} could not be read, so nothing in it was checked ({p.meta['unreadable']})"
+                        for p in skipped]
     report.graph = build_graph(root, packages)
 
     ctx = Context(root=root, online=online, packages=packages, fresh_days=policy.fresh_days)

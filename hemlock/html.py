@@ -319,7 +319,7 @@ def as_html(report, fail_on: str = "", show_all: bool = False) -> str:
 
 
 def as_html_diff(report, fail_on: str = "") -> str:
-    by_name = {c.package.name: c for c in report.changes}
+    changes = {c.package: c for c in report.changes}
     meta = [f"{len(report.changes)} changed"]
     if report.removed:
         meta.append(f"{len(report.removed)} removed")
@@ -329,7 +329,7 @@ def as_html_diff(report, fail_on: str = "") -> str:
     body = [_verdict(report, fail_on, empty="no dependencies were added or moved" if not report.changes else "")]
     body.append(_campaigns(report))
     clean = [v for v in report.verdicts if v.score == 0]
-    body.append(_packages(report, report.flagged + clean, changes=by_name, removed=report.removed))
+    body.append(_packages(report, report.flagged + clean, changes=changes, removed=report.removed))
     return _document(scope, _rule_line("h1", "hemlock diff", scope, " · ".join(meta)), body, report)
 
 
@@ -490,7 +490,7 @@ def _packages(report, shown: list, changes: dict | None, removed: list | None = 
 
 def _package(v, graph, refs: dict, changes: dict | None) -> str:
     pkg, sev = v.package, v.severity
-    change = changes.get(pkg.name) if changes is not None else None
+    change = changes.get(pkg) if changes is not None else None
     if pkg.kind == "manifest":
         eco, name = "file", e(pkg.origin)
     else:
@@ -563,7 +563,7 @@ def _removed(pkg) -> str:
     return (f'<details class="pkg sev-clean" data-sev="clean" data-name="{e(pkg.name.lower())}">'
             f'<summary><span class="toggle" aria-hidden="true"></span>{_cells(0, 10, "clean")}'
             f'<span class="score"></span><span class="chg">{CHANGE_MARK[Removal.kind]}</span>'
-            f'<span class="eco">{e(pkg.ecosystem)}</span><span class="name dim">{e(pkg.name)}</span>'
+            f'<span class="eco">{e(pkg.ecosystem)}</span><span class="name dim">{e(" ".join(filter(None, (pkg.name, pkg.version))))}</span>'
             f'<span class="sev dim">removed</span></summary></details>')
 
 

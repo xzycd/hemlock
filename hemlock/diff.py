@@ -19,7 +19,8 @@ from dataclasses import dataclass, field
 from . import npm, pypi
 from .model import Package
 from .policy import Policy
-from .scan import Report, _stage, run_rules
+from .rules import _is_registry_url
+from .scan import Report, _dedupe, _stage, run_rules
 
 PARSERS = {
     "package-lock.json": npm, "npm-shrinkwrap.json": npm, "pnpm-lock.yaml": npm, "bun.lock": npm,
@@ -32,7 +33,7 @@ PARSERS = {
 class Change:
     package: Package
     kind: str  # "added" | "updated"
-    was: str | None = None
+    was: str | None = None  # the old version, or the old source when only that moved
 
 
 @dataclass
@@ -115,22 +116,65 @@ def resolve_ref(ref: str, repo_root: str) -> str | None:
     return out.stdout.strip() if out.returncode == 0 else None
 
 
+def _by_name(packages: list[Package]) -> dict[tuple[str, str], list[Package]]:
+    out: dict[tuple[str, str], list[Package]] = {}
+    for pkg in _dedupe([p for p in packages if p.kind == "package"]):
+        out.setdefault((pkg.ecosystem, pkg.name), []).append(pkg)
+    return out
+
+
+def _at(pkg: Package) -> str:
+    return pkg.version or pkg.spec or ""
+
+
+def _moved(was: Package, now: Package) -> str:
+    """What one version used to resolve to, when that is no longer true.
+
+    A published version does not change, so an entry that keeps its version
+    and points at another file is the edit a reviewer most needs to see.
+    """
+    old, new = was.resolved or "", now.resolved or ""
+    # Some lockfiles leave the URL out when it is the default registry's.
+    if old != new and not ((not old and _is_registry_url(new)) or (not new and _is_registry_url(old))):
+        return old or "the default registry"
+    index, now_index = was.meta.get("source") or {}, now.meta.get("source") or {}
+    if index != now_index:
+        return str(index.get("url") or index.get("registry") or "the default index")
+    # Later wheels add hashes to a release. Nothing honest takes one away.
+    gone = set((was.integrity or "").split()) - set((now.integrity or "").split())
+    return f"{min(gone)[:20]}…" if gone else ""
+
+
 def compare(base: list[Package], head: list[Package]) -> tuple[list[Change], list[Package], int]:
-    before = {(p.ecosystem, p.name): p for p in base if p.kind == "package"}
-    changes, unchanged = [], 0
+    """A lockfile can hold several versions of one package, so each version is
+    matched with itself first and only what is left over can be an update."""
+    before = _by_name(base)
+    changes, removed, unchanged = [], [], 0
 
-    for pkg in head:
-        if pkg.kind != "package":
-            continue
-        was = before.pop((pkg.ecosystem, pkg.name), None)
-        if was is None:
-            changes.append(Change(pkg, "added"))
-        elif (was.version or was.spec) != (pkg.version or pkg.spec):
-            changes.append(Change(pkg, "updated", was.version or was.spec))
-        else:
-            unchanged += 1
+    for key, now in _by_name(head).items():
+        olds = before.pop(key, [])
+        kept = {_at(p) for p in now}
+        stale = list({_at(p): p for p in olds if _at(p) not in kept}.values())
+        replaced: dict[str, Package | None] = {}
+        for pkg in now:
+            same = [_moved(old, pkg) for old in olds if _at(old) == _at(pkg)]
+            if same:
+                if all(same):
+                    changes.append(Change(pkg, "updated", same[0]))
+                else:
+                    unchanged += 1
+                continue
+            if _at(pkg) not in replaced:
+                major = _at(pkg).split(".")[0]
+                old = min(stale, key=lambda p: _at(p).split(".")[0] != major, default=None)
+                replaced[_at(pkg)] = old
+                if old:
+                    stale.remove(old)
+            old = replaced[_at(pkg)]
+            changes.append(Change(pkg, "updated", _at(old)) if old else Change(pkg, "added"))
+        removed += stale
 
-    return changes, list(before.values()), unchanged
+    return changes, [*removed, *(p for olds in before.values() for p in olds)], unchanged
 
 
 def run(base: list[Package], head: list[Package], policy: Policy, root: str,

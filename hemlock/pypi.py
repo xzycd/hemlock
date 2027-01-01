@@ -15,7 +15,7 @@ import re
 import tomllib
 import urllib.parse
 
-from .model import Package
+from .model import Package, unreadable
 
 MANIFESTS = ["poetry.lock", "uv.lock", "Pipfile.lock", "requirements.txt", "pyproject.toml"]
 _SKIP_DIRS = {".git", "node_modules", "__pycache__", "dist", "build", ".tox", ".mypy_cache"}
@@ -25,6 +25,7 @@ _REQ = re.compile(
     r"(?:\[(?P<extras>[^\]]+)\])?"
     r"\s*(?P<spec>(?:[=<>!~^]=?|===)\s*[^;#\s]+)?"
 )
+_HASH = re.compile(r"--hash[=\s]+(\S+)")
 _INDEX = re.compile(r"^(?:--index-url|--extra-index-url|-i)(?:\s+|=)(\S+)")
 
 
@@ -46,21 +47,13 @@ def find_manifests(root: str) -> list[str]:
 def parse(path: str, root: str) -> list[Package]:
     base = os.path.basename(path)
     rel = os.path.relpath(path, root)
+    read = {"poetry.lock": _parse_poetry, "uv.lock": _parse_uv, "Pipfile.lock": _parse_pipfile,
+            "pyproject.toml": _parse_pyproject}.get(base, _parse_requirements)
     try:
-        raw = open(path, encoding="utf-8").read()
-    except OSError:
-        return []
-
-    if base == "poetry.lock":
-        pkgs = _parse_poetry(raw, rel)
-    elif base == "uv.lock":
-        pkgs = _parse_uv(raw, rel)
-    elif base == "Pipfile.lock":
-        pkgs = _parse_pipfile(raw, rel)
-    elif base == "pyproject.toml":
-        pkgs = _parse_pyproject(raw, rel)
-    else:
-        pkgs = _parse_requirements(raw, rel)
+        with open(path, encoding="utf-8") as fh:
+            pkgs = read(fh.read(), rel)
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        pkgs = [unreadable("pypi", rel, exc, lockfile=base.endswith(".lock"))]
 
     _attach_installed(pkgs, root)
     return pkgs
@@ -99,7 +92,7 @@ def _parse_requirements(raw: str, rel: str) -> list[Package]:
             spec=spec or None,
             direct=True,
             origin=rel,
-            integrity="sha256" if "--hash" in line else None,
+            integrity=" ".join(_HASH.findall(line)) or None,
         )
         out.append(pkg)
 
@@ -141,14 +134,14 @@ def _name_from_url(url: str) -> str:
     return re.split(r"[@.\-]", tail)[0] or tail
 
 
+def _hashes(files: list[dict] | None) -> str | None:
+    return " ".join(f["hash"] for f in files or [] if f.get("hash")) or None
+
+
 def _parse_poetry(raw: str, rel: str) -> list[Package]:
-    try:
-        doc = tomllib.loads(raw)
-    except tomllib.TOMLDecodeError:
-        return []
+    doc = tomllib.loads(raw)
     out = []
     for entry in doc.get("package", []):
-        files = entry.get("files") or []
         out.append(
             Package(
                 ecosystem="pypi",
@@ -156,7 +149,7 @@ def _parse_poetry(raw: str, rel: str) -> list[Package]:
                 version=entry.get("version"),
                 spec=f"=={entry.get('version')}",
                 dev=entry.get("category") == "dev",
-                integrity="sha256" if files else None,
+                integrity=_hashes(entry.get("files")),
                 origin=rel,
                 meta={"source": entry.get("source", {})},
             )
@@ -171,10 +164,7 @@ _UV_DEP_TABLES = ("optional-dependencies", "dev-dependencies")
 
 
 def _parse_uv(raw: str, rel: str) -> list[Package]:
-    try:
-        doc = tomllib.loads(raw)
-    except tomllib.TOMLDecodeError:
-        return []
+    doc = tomllib.loads(raw)
     entries = [e for e in doc.get("package", []) if isinstance(e, dict)]
 
     direct: set[str] = set()
@@ -198,7 +188,7 @@ def _parse_uv(raw: str, rel: str) -> list[Package]:
             version=version,
             spec=f"=={version}" if version else None,
             direct=normalize(name) in direct,
-            integrity="sha256" if entry.get("sdist") or entry.get("wheels") else None,
+            integrity=_hashes([entry.get("sdist") or {}, *(entry.get("wheels") or [])]),
             origin=rel,
             meta={"source": source},
         )
@@ -213,10 +203,7 @@ def _parse_uv(raw: str, rel: str) -> list[Package]:
 
 
 def _parse_pipfile(raw: str, rel: str) -> list[Package]:
-    try:
-        doc = json.loads(raw)
-    except json.JSONDecodeError:
-        return []
+    doc = json.loads(raw)
     out = []
     for section, is_dev in (("default", False), ("develop", True)):
         for name, entry in (doc.get(section) or {}).items():
@@ -229,7 +216,7 @@ def _parse_pipfile(raw: str, rel: str) -> list[Package]:
                     spec=entry.get("version"),
                     dev=is_dev,
                     direct=True,
-                    integrity="sha256" if entry.get("hashes") else None,
+                    integrity=" ".join(entry.get("hashes") or []) or None,
                     origin=rel,
                 )
             )
@@ -237,10 +224,7 @@ def _parse_pipfile(raw: str, rel: str) -> list[Package]:
 
 
 def _parse_pyproject(raw: str, rel: str) -> list[Package]:
-    try:
-        doc = tomllib.loads(raw)
-    except tomllib.TOMLDecodeError:
-        return []
+    doc = tomllib.loads(raw)
     out = []
 
     for dep in doc.get("project", {}).get("dependencies", []) or []:

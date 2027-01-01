@@ -37,19 +37,19 @@ dependencies.
 
 ## What it reports
 
-The 30 rules cover seven areas:
+The 31 rules cover seven areas:
 
 | Area | Examples |
 |---|---|
 | Naming | typosquats, homoglyphs, dropped npm scopes |
 | Install behavior | install hooks, downloads followed by execution, credential access, Python startup files |
 | Source shape | obfuscation and dynamic execution |
-| Lockfiles | floating versions, missing hashes, HTTP downloads, extra indexes |
+| Lockfiles | unreadable lockfiles, floating versions, missing hashes, HTTP downloads, extra indexes |
 | Registry trust | fresh or withdrawn releases, new publishers, missing repositories |
 | Public records | build provenance, advisories, and exact malware reports |
 | Correlated activity | one payload, one endpoint, or one new account across several packages |
 
-Eighteen rules run offline. Online mode adds twelve checks backed by public
+Nineteen rules run offline. Online mode adds twelve checks backed by public
 npm, PyPI, and OSV endpoints. Run `hemlock rules` for the full list and
 `hemlock explain HEMxxx` for the reason behind a rule.
 

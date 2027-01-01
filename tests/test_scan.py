@@ -285,8 +285,8 @@ def test_rule_counts_match_the_readme():
     """The README quotes these numbers. Adding a rule should force an edit."""
     readme = open(os.path.join(os.path.dirname(__file__), "..", "README.md")).read()
     offline = [r for r in RULES.values() if not r.online]
-    assert (len(RULES), len(offline)) == (30, 18)
-    assert "The 30 rules" in readme and "Eighteen rules run offline" in readme
+    assert (len(RULES), len(offline)) == (31, 19)
+    assert "The 31 rules" in readme and "Nineteen rules run offline" in readme
 
 
 def test_only_reported_facts_are_certain():
@@ -405,3 +405,17 @@ def test_an_environment_is_read_even_when_no_manifest_names_python(tmp_path):
     (site / "evil_init.pth").write_text("import os; os.system('id')\n")
     (tmp_path / "package.json").write_text('{"dependencies": {"chalk": "5.3.0"}}')
     assert "evil_init.pth" in [v.package.name for v in scan.run(str(tmp_path), Policy()).flagged]
+
+
+def test_a_nested_copy_from_another_host_is_not_folded_into_the_honest_one(tmp_path):
+    """Same name, same version, other tarball: the edit that poisons a lockfile."""
+    entry = {"version": "4.17.21", "integrity": "sha512-a"}
+    (tmp_path / "package-lock.json").write_text(json.dumps({"lockfileVersion": 3, "packages": {
+        "": {"dependencies": {"lodash": "4.17.21"}},
+        "node_modules/lodash": {**entry, "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz"},
+        "node_modules/a/node_modules/lodash": {**entry, "resolved": "https://evil.test/lodash.tgz"},
+        "node_modules/b/node_modules/lodash": {**entry, "resolved": "https://evil.test/lodash.tgz"},
+    }}))
+    report = scan.run(str(tmp_path), Policy())
+    assert len(report.packages) == 2
+    assert [f.evidence for v in report.flagged for f in v.findings] == [["https://evil.test/lodash.tgz"]]

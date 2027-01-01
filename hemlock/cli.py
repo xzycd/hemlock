@@ -393,6 +393,12 @@ def _check(args, ink: fmt.Ink) -> int:
     return _exit_code(report, fail_on)
 
 
+def _unreadable(manifest) -> int:
+    print(f"hemlock: {manifest.origin} could not be read, so there is nothing to compare: "
+          f"{manifest.meta['unreadable']}", file=sys.stderr)
+    return 2
+
+
 def _diff(args, ink: fmt.Ink) -> int:
     from . import diff as diff_mod
 
@@ -400,6 +406,7 @@ def _diff(args, ink: fmt.Ink) -> int:
     root = os.path.abspath(args.path)
     pol, fail_on = _policy(args, root)
     ticker = _ticker_for(args)
+    notes: list[str] = []
 
     if args.since:
         if args.manifests:
@@ -418,8 +425,17 @@ def _diff(args, ink: fmt.Ink) -> int:
             print(f"\n  no npm or Python manifests under {args.path}\n", file=sys.stderr)
             return 0
         base = []
+        broken = {p.origin: p for p in head if p.meta.get("unreadable")}
         for rel in sorted({p.origin for p in head}):
-            base.extend(diff_mod.from_git(resolved, os.path.join(root, rel), repo))
+            was = diff_mod.from_git(resolved, os.path.join(root, rel), repo)
+            was_broken = any(p.meta.get("unreadable") for p in was)
+            if rel in broken and broken[rel].meta["lockfile"] and not was_broken:
+                return _unreadable(broken[rel])
+            if rel in broken:
+                notes.append(f"{rel} could not be read, so it was not compared ({broken[rel].meta['unreadable']})")
+            elif was_broken:
+                notes.append(f"{rel} could not be read at {args.since}, so everything in it counts as new")
+            base.extend(was)
         labels = (args.since, "working tree")
 
     elif len(args.manifests) == 2:
@@ -433,6 +449,8 @@ def _diff(args, ink: fmt.Ink) -> int:
                 return 2
         base = diff_mod.read_manifest(before, os.path.dirname(before))
         head = diff_mod.read_manifest(after, os.path.dirname(after))
+        if bad := next((p for p in [*base, *head] if p.meta.get("unreadable")), None):
+            return _unreadable(bad)
         labels = _distinguish(before, after)
 
     else:
@@ -444,6 +462,7 @@ def _diff(args, ink: fmt.Ink) -> int:
             ticker.start()
         report = diff_mod.run(base, head, pol, root, online=args.online,
                               progress=ticker.update if ticker else None, labels=labels)
+        report.warnings[:0] = notes
     finally:
         if ticker:
             ticker.stop()
