@@ -112,7 +112,7 @@ def _shared(sp) -> None:
                     help="how new a release counts as fresh (default 14)")
     sp.add_argument("--fail-on", choices=SEVERITY_ORDER + ["never"], help="exit non-zero at this severity")
     sp.add_argument("--format", choices=["terminal", "markdown", "json", "sarif", "html"], default="terminal")
-    sp.add_argument("--output", metavar="FILE", help="write the report to FILE instead of stdout")
+    sp.add_argument("--output", metavar="FILE", help="write the report to FILE instead of stdout (- means stdout)")
     sp.add_argument("--config", metavar="FILE", help="path to .hemlock.toml")
     sp.add_argument("--color", choices=["auto", "always", "never"], default="auto")
     sp.add_argument("--no-correlate", action="store_true",
@@ -125,6 +125,8 @@ def _shared(sp) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "output", None) == "-":
+        args.output = None
     if not args.command:
         if args.update:
             return _update(parser.parse_args(["update"]), fmt.Ink(fmt.color_depth("auto")))

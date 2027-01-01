@@ -172,6 +172,13 @@ def test_an_unwritable_output_is_an_error(project, tmp_path, capsys):
     assert "could not write" in capsys.readouterr().err
 
 
+def test_a_dash_output_is_stdout(project, tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["scan", project, "--format", "json", "--output", "-"]) == 1
+    assert '"tool": "hemlock"' in capsys.readouterr().out
+    assert not (tmp_path / "-").exists()
+
+
 def test_check_and_diff_take_html_too(tmp_path, capsys):
     target = tmp_path / "check.html"
     assert cli.main(["check", "requsts", "--ecosystem", "pypi", "--format", "html",
