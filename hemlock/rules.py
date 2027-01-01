@@ -866,7 +866,8 @@ def insecure_transport(pkg: Package, ctx: Context):
 
 
 _OFF_REGISTRY = re.compile(r"^(git\+|git:|file:|link:|https?://)")
-_REGISTRY_HOSTS = frozenset({"registry.npmjs.org", "files.pythonhosted.org"})
+# registry.yarnpkg.com is a DNS alias of the npm registry, and Yarn 1 writes it.
+_REGISTRY_HOSTS = frozenset({"registry.npmjs.org", "registry.yarnpkg.com", "files.pythonhosted.org"})
 
 
 def _is_registry_url(src: str) -> bool:
@@ -958,6 +959,31 @@ def alternate_index(pkg: Package, ctx: Context):
 def unreadable_lockfile(pkg: Package, ctx: Context):
     if pkg.meta.get("lockfile"):
         yield f"{pkg.name} does not parse: {_clip(pkg.meta['unreadable'], 100)}"
+
+
+@rule(
+    "HEM407",
+    title="Same version, different contents",
+    category="lockfile",
+    weight=60,
+    explain="""
+    The version did not change but the file behind it did: the hash was
+    replaced, or the entry now points somewhere else with no hash to show it
+    is the same file. A published version never changes, so an honest update
+    always moves the version number.
+
+    This is how a lockfile gets poisoned in a pull request. The diff is
+    thousands of generated lines, the version still reads as the one you
+    reviewed, and the next install fetches something else. Moving to a mirror
+    does not trigger this as long as the hashes stay the same.
+
+    Only `hemlock diff` can see it, because it takes both sides to compare.
+    """,
+)
+def replaced_contents(pkg: Package, ctx: Context):
+    if swapped := pkg.meta.get("swapped"):
+        was, now = swapped
+        yield f"{pkg.coord} was {_clip(was, 100)} and is now {_clip(now, 100)}"
 
 
 # --------------------------------------------------------------------------
@@ -1481,6 +1507,7 @@ REMEDIES = {
     "HEM404": "Pin to a commit rather than a branch, or move the dependency to the registry.",
     "HEM405": "Replace the default index with --index-url rather than adding one with --extra-index-url.",
     "HEM406": "Resolve the conflict or regenerate the lockfile, then scan again.",
+    "HEM407": "Restore the old entry and do not install until you know who changed it and why.",
     "HEM501": "Let the release age, or read the diff before taking it.",
     "HEM502": "Check whether the new publisher appears in the project's repository or release notes.",
     "HEM503": "Read the deprecation message, then move to whatever it points at.",

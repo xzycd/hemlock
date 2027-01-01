@@ -635,7 +635,8 @@ def _row(v, sev: str, change, ink: Ink, g: dict, w: int, marks: bool) -> str:
         name = f"{v.package.name} {v.package.version or v.package.spec or ''}".strip()
         title = link(name, registry_url(v.package.ecosystem, v.package.name, v.package.version), ink)
     if change is not None and getattr(change, "was", None):
-        title += ink(f"  (was {change.was})", "dim")
+        was = change.was if len(change.was) <= 40 else change.was[:39] + "…"
+        title += ink(f"  (was {was})", "dim")
 
     score = badge("MAL", ink) if v.certain else ink(f"{v.score:>5}", sev, "bold")
     label = badge("malware", ink) if v.certain else ink(sev, sev)

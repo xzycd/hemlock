@@ -12,8 +12,10 @@ only that.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
+import urllib.parse
 from dataclasses import dataclass, field
 
 from . import npm, pypi
@@ -123,26 +125,85 @@ def _by_name(packages: list[Package]) -> dict[tuple[str, str], list[Package]]:
     return out
 
 
+# Yarn 1 ends a registry URL with the SHA-1 of the file.
+_YARN_SHA1 = re.compile(r"^https?://[^#]+#([0-9a-f]{40})$")
+_COMMIT = re.compile(r"/[0-9a-f]{40}$")
+_REMOTE = re.compile(r"^(?:git\+|git:|ssh:|github:|https?:)")
+
+
 def _at(pkg: Package) -> str:
     return pkg.version or pkg.spec or ""
 
 
-def _moved(was: Package, now: Package) -> str:
-    """What one version used to resolve to, when that is no longer true.
+def _hashes(pkg: Package) -> set[str]:
+    found = set((pkg.integrity or "").split())
+    if m := _YARN_SHA1.match(pkg.resolved or ""):
+        found.add(f"yarn-{m.group(1)}")
+    return found
+
+
+def _index(pkg: Package) -> str:
+    """The Python index an entry names, or nothing when it is PyPI itself."""
+    source = pkg.meta.get("source") or {}
+    url = str(source.get("url") or source.get("registry") or "")
+    return "" if urllib.parse.urlsplit(url).hostname == "pypi.org" else url
+
+
+def _on_registry(pkg: Package) -> bool:
+    # Some lockfiles leave the URL out when it is the default registry's.
+    return not pkg.resolved or _is_registry_url(pkg.resolved)
+
+
+def _place(pkg: Package) -> str:
+    """Where an entry is fetched from, without the commit, the protocol or the
+    user name, all of which move for honest reasons."""
+    url = _COMMIT.sub("", re.sub(r"[?#].*$", "", pkg.resolved or ""))
+    if _on_registry(pkg):
+        plain = "http:" if url.startswith("http:") else ""  # HEM403 is about exactly that
+        return plain + urllib.parse.urlsplit(url).path
+    return re.sub(r"^[a-z+]+://(?:[^/@]*@)?", "", url)
+
+
+def _moved(was: Package, now: Package) -> tuple[str, str] | None:
+    """What one version used to resolve to and what it resolves to now, when
+    those differ.
 
     A published version does not change, so an entry that keeps its version
     and points at another file is the edit a reviewer most needs to see.
     """
-    old, new = was.resolved or "", now.resolved or ""
-    # Some lockfiles leave the URL out when it is the default registry's.
-    if old != new and not ((not old and _is_registry_url(new)) or (not new and _is_registry_url(old))):
-        return old or "the default registry"
-    index, now_index = was.meta.get("source") or {}, now.meta.get("source") or {}
-    if index != now_index:
-        return str(index.get("url") or index.get("registry") or "the default index")
-    # Later wheels add hashes to a release. Nothing honest takes one away.
-    gone = set((was.integrity or "").split()) - set((now.integrity or "").split())
-    return f"{min(gone)[:20]}…" if gone else ""
+    if _on_registry(was) and _on_registry(now):
+        same = not was.resolved or not now.resolved or _place(was) == _place(now)
+    else:
+        same = was.resolved == now.resolved
+    if not same:
+        return was.resolved or "the default registry", now.resolved or "the default registry"
+    if _index(was) != _index(now):
+        return _index(was) or "PyPI", _index(now) or "PyPI"
+    # Later wheels add hashes to a release. Nothing honest takes one away, and
+    # an npm version is one file, so there a second hash is a replacement too.
+    old, new = _hashes(was), _hashes(now)
+    if old - new or _swapped(was, now):
+        gone, came = min(old - new or old), min(new - old, default="")
+        return f"{gone[:20]}…", f"{came[:20]}…" if came else "without it"
+    return None
+
+
+def _swapped(was: Package, now: Package) -> bool:
+    """Whether the same version could now install something else."""
+    if not now.version:
+        return False
+    left = (not _on_registry(now) and bool(_REMOTE.match(now.resolved or "")) and _place(was) != _place(now)) or (
+        bool(_index(now)) and _index(was) != _index(now))
+    old, new = _hashes(was), _hashes(now)
+    shared = {_algorithm(h) for h in old} & {_algorithm(h) for h in new}
+    if not shared:
+        return left
+    gone, came = ({h for h in a - b if _algorithm(h) in shared} for a, b in ((old, new), (new, old)))
+    return bool(came) and (bool(gone) or left or now.ecosystem == "npm")
+
+
+def _algorithm(digest: str) -> str:
+    return re.split("[-:]", digest, maxsplit=1)[0]
 
 
 def compare(base: list[Package], head: list[Package]) -> tuple[list[Change], list[Package], int]:
@@ -157,12 +218,15 @@ def compare(base: list[Package], head: list[Package]) -> tuple[list[Change], lis
         stale = list({_at(p): p for p in olds if _at(p) not in kept}.values())
         replaced: dict[str, Package | None] = {}
         for pkg in now:
-            same = [_moved(old, pkg) for old in olds if _at(old) == _at(pkg)]
+            same = [old for old in olds if _at(old) == _at(pkg)]
             if same:
-                if all(same):
-                    changes.append(Change(pkg, "updated", same[0]))
-                else:
+                moves = [_moved(old, pkg) for old in same]
+                if not all(moves):
                     unchanged += 1
+                    continue
+                if all(_swapped(old, pkg) for old in same):
+                    pkg.meta["swapped"] = moves[0]
+                changes.append(Change(pkg, "updated", moves[0][0]))
                 continue
             if _at(pkg) not in replaced:
                 major = _at(pkg).split(".")[0]
