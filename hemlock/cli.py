@@ -711,5 +711,5 @@ disable = []
 # rule = "HEM201"          # rule id, or a glob such as "HEM4*"
 # package = "esbuild"      # package name, or a glob. Defaults to everything.
 # reason = "compiles a native binary at install time; reviewed today"
-# expires = "2027-01-01"
+# expires = "2028-01-01"
 """
