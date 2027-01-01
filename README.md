@@ -37,19 +37,19 @@ dependencies.
 
 ## What it reports
 
-The 31 rules cover seven areas:
+The 32 rules cover seven areas:
 
 | Area | Examples |
 |---|---|
 | Naming | typosquats, homoglyphs, dropped npm scopes |
 | Install behavior | install hooks, downloads followed by execution, credential access, Python startup files |
 | Source shape | obfuscation and dynamic execution |
-| Lockfiles | unreadable lockfiles, floating versions, missing hashes, HTTP downloads, extra indexes |
+| Lockfiles | unreadable lockfiles, swapped contents, floating versions, missing hashes, HTTP downloads, extra indexes |
 | Registry trust | fresh or withdrawn releases, new publishers, missing repositories |
 | Public records | build provenance, advisories, and exact malware reports |
 | Correlated activity | one payload, one endpoint, or one new account across several packages |
 
-Nineteen rules run offline. Online mode adds twelve checks backed by public
+Twenty rules run offline. Online mode adds twelve checks backed by public
 npm, PyPI, and OSV endpoints. Run `hemlock rules` for the full list and
 `hemlock explain HEMxxx` for the reason behind a rule.
 
@@ -119,7 +119,7 @@ without asking.
 - uses: actions/checkout@v7
   with:
     fetch-depth: 0
-- uses: xzycd/hemlock@v0.9.0
+- uses: xzycd/hemlock@v0.10.0
   with:
     mode: diff
     online: true
@@ -153,7 +153,7 @@ installed. It pins hemlock and every third-party action to exact versions.
 ```yaml
 repos:
   - repo: https://github.com/xzycd/hemlock
-    rev: v0.9.0
+    rev: v0.10.0
     hooks:
       - id: hemlock
 ```
@@ -245,8 +245,8 @@ Only a version-matched tag can publish. Update `hemlock/__init__.py` and the
 changelog, then tag the release commit once it is on the default branch:
 
 ```bash
-git tag -s v0.9.0 -m "hemlock v0.9.0"
-git push origin v0.9.0
+git tag -s v0.10.0 -m "hemlock v0.10.0"
+git push origin v0.10.0
 ```
 
 The workflow runs lint, tests, and the known-bad fixture before it builds and

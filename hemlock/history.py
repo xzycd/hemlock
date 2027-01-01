@@ -54,6 +54,7 @@ class Snapshot:
 
     commit: Commit
     coords: set[tuple[str, str, str]] = field(default_factory=set)
+    unreadable: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -268,18 +269,26 @@ def manifest_paths(root: str, repo_root: str) -> list[str]:
     return sorted(set(paths))
 
 
-def _coords_in(tmp: str, rel: str, raw: bytes) -> set[tuple[str, str, str]]:
+def _coords_in(tmp: str, rel: str, raw: bytes) -> set[tuple[str, str, str]] | None:
     """Parse one historical manifest.
 
     Every parser dispatches on the filename and a blob arrives with no name
     attached, so it gets written back out under its original basename. Only
     pinned versions count: a range says what was allowed, not what was there.
+    None means the manifest did not parse.
     """
     staged = os.path.join(tmp, os.path.basename(rel))
     with open(staged, "wb") as fh:
         fh.write(raw)
-    return {(p.ecosystem, p.name, p.version) for p in read_manifest(staged, tmp)
-            if p.kind == "package" and p.version}
+    try:
+        packages = read_manifest(staged, tmp)
+    finally:
+        # A lockfile with nothing in it is read together with the package.json
+        # beside it, which here would belong to some other manifest.
+        os.unlink(staged)
+    if any(p.meta.get("unreadable") for p in packages):
+        return None
+    return {(p.ecosystem, p.name, p.version) for p in packages if p.kind == "package" and p.version}
 
 
 def snapshots(repo_root: str, commits: list[Commit], paths: list[str],
@@ -291,17 +300,27 @@ def snapshots(repo_root: str, commits: list[Commit], paths: list[str],
     One scratch directory serves the whole pass. Each blob is written, parsed
     and finished with before the next one lands, so reusing the name costs
     nothing and saves a directory per commit.
+
+    A manifest that does not parse at some commit keeps the versions it had
+    before. Reading it as empty would say that everything left and came back,
+    and would cut an exposure in two.
     """
     readable = [p for p in paths if parser_for(p)]
     specs = [f"{c.sha}:{p}" for c in commits for p in readable]
     found = {c.sha: Snapshot(c) for c in commits}
+    last: dict[str, set] = {}
 
     done = 0
     with tempfile.TemporaryDirectory() as tmp:
         for chunk in _chunks(specs, CHUNK):
             for spec, raw in blobs(repo_root, chunk).items():
                 sha, _, rel = spec.partition(":")
-                found[sha].coords |= _coords_in(tmp, rel, raw)
+                coords = _coords_in(tmp, rel, raw)
+                if coords is None:
+                    found[sha].unreadable.append(rel)
+                else:
+                    last[rel] = coords
+                found[sha].coords |= last.get(rel, set())
             done += len(chunk)
             if progress:
                 progress(min(done, len(specs)), len(specs))
@@ -372,6 +391,12 @@ def run(root: str, online: bool = False, package: str = "", limit: int = DEFAULT
     found, report.truncated = commits_touching(repo_root, paths, limit=limit, since=since)
     report.commits = found
     shots = snapshots(repo_root, found, paths, progress=_stage(progress, "reading history"))
+    for rel in paths:
+        if broken := [s.commit.short for s in shots if rel in s.unreadable]:
+            report.warnings.append(
+                f"{rel} could not be read at {len(broken)} commit{'s' if len(broken) > 1 else ''} "
+                f"(first: {broken[0]}), so the versions before it are assumed to have stayed"
+            )
     every = windows(shots)
     report.coords = len({(w.ecosystem, w.name, w.version) for w in every})
 

@@ -285,8 +285,8 @@ def test_rule_counts_match_the_readme():
     """The README quotes these numbers. Adding a rule should force an edit."""
     readme = open(os.path.join(os.path.dirname(__file__), "..", "README.md")).read()
     offline = [r for r in RULES.values() if not r.online]
-    assert (len(RULES), len(offline)) == (31, 19)
-    assert "The 31 rules" in readme and "Nineteen rules run offline" in readme
+    assert (len(RULES), len(offline)) == (32, 20)
+    assert "The 32 rules" in readme and "Twenty rules run offline" in readme
 
 
 def test_only_reported_facts_are_certain():
@@ -419,3 +419,14 @@ def test_a_nested_copy_from_another_host_is_not_folded_into_the_honest_one(tmp_p
     report = scan.run(str(tmp_path), Policy())
     assert len(report.packages) == 2
     assert [f.evidence for v in report.flagged for f in v.findings] == [["https://evil.test/lodash.tgz"]]
+
+
+def test_a_yarn_registry_url_is_the_npm_registry(tmp_path):
+    (tmp_path / "yarn.lock").write_text('''# yarn lockfile v1
+
+ms@^2.0.0:
+  version "2.1.3"
+  resolved "https://registry.yarnpkg.com/ms/-/ms-2.1.3.tgz#574c8138ce1d2b5861f0b44579dbadd60c6615b2"
+  integrity sha512-a
+''')
+    assert scan.run(str(tmp_path), Policy()).flagged == []

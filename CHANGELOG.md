@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
+
+Hemlock reads Bun projects, and closes four ways a lockfile could be edited
+without showing up. A broken lockfile or a swapped package now fails a build
+that used to pass.
 
 - `bun.lock` is parsed, compared by `hemlock diff`, traced by `hemlock why`,
   and checked for missing hashes and sources outside the registry. Bun
@@ -24,6 +28,16 @@
   `package.json` is now read instead. A `package.json`, `pyproject.toml` or
   requirements file that does not parse gives a warning.
 - `hemlock diff` exits 2 when a change leaves a lockfile unreadable.
+- Added HEM407, high on its own, for a package whose version stayed the same
+  while its contents changed: the hash was replaced, or it now comes from
+  somewhere else with no matching hash. Moving to a mirror with the same hashes
+  and moving a git dependency to a newer commit do not trigger it. Only
+  `hemlock diff` can see it.
+- Packages resolved through `registry.yarnpkg.com`, an alias of the npm
+  registry, no longer get HEM404. Yarn 1 projects had one on every package.
+- `hemlock history` no longer reads a commit with a broken lockfile as one where
+  every package left. It keeps the versions from before and says so, so one
+  exposure stays one window.
 - Removed packages carry their version in every `diff` format.
 
 ## 0.9.0

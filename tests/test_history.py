@@ -220,6 +220,28 @@ def test_following_a_package_online_still_shows_the_record_behind_a_red_row(repo
     assert "Rotate every credential" in text
 
 
+def test_a_commit_with_a_broken_lockfile_does_not_split_a_window(repo):
+    """Two manifests share the scratch directory, so the broken lockfile must
+    not be read together with the other one's package.json either."""
+    def commit(when):
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@t", GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+        for args in (["add", "-A"], ["commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", str(repo), *args], check=True, env=env)
+
+    (repo / "a").mkdir()
+    (repo / "a" / "package.json").write_text('{"dependencies": {"stray": "1.0.0"}}')
+    (repo / "package-lock.json").write_text("<<<<<<< HEAD")
+    commit("2025-10-01T10:00:00+00:00")
+    (repo / "package-lock.json").write_text(lockfile("5.3.0"))
+    commit("2025-10-02T10:00:00+00:00")
+
+    report = history.run(str(repo), package="chalk")
+    assert [(w.version, w.open) for w in report.windows] == [("5.3.0", False), ("5.6.1", False), ("5.3.0", True)]
+    assert any("package-lock.json could not be read at 1 commit " in w for w in report.warnings)
+    assert len(history.run(str(repo), package="stray").windows) == 1
+
+
 def test_a_shallow_clone_is_called_out_rather_than_reported_as_a_short_history(repo, tmp_path):
     """CI checkouts are shallow by default, and a shallow clone looks exactly
     like a project that has barely changed. Saying "never exposed" about fifty

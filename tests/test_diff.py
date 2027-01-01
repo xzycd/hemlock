@@ -100,10 +100,47 @@ def test_a_version_that_resolves_elsewhere_is_a_change(old, new, was):
     ({}, {"resolved": NPM + "l.tgz"}),
     ({"resolved": NPM + "l.tgz"}, {}),
     ({"integrity": None}, {}),
-    ({"integrity": "sha256:a"}, {"integrity": "sha256:b sha256:a"}),
+    ({"resolved": "https://registry.yarnpkg.com/l.tgz"}, {"resolved": NPM + "l.tgz"}),
 ])
 def test_writing_the_same_source_differently_is_not_a_change(old, new):
     assert kinds([locked("l", "1.0.0", **old)], [locked("l", "1.0.0", **new)]) == ([], [], 1)
+
+
+def swaps(base, head):
+    report = diff.run(base, head, Policy(), root=".")
+    return [line for v in report.flagged for f in v.findings if f.rule.id == "HEM407" for line in f.evidence]
+
+
+GIT = "git+ssh://git@github.com/u/l.git#"
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ({"resolved": NPM + "l.tgz"}, {"resolved": "https://evil.test/l.tgz", "integrity": "sha512-b"}),
+    ({}, {"integrity": "sha512-b"}),
+    ({}, {"integrity": "sha512-a sha512-b"}),
+    ({}, {"resolved": "https://evil.test/l.tgz", "integrity": None}),
+    ({}, {"resolved": "https://evil.test/l.tgz", "integrity": "sha1-b"}),
+    ({"integrity": None, "resolved": NPM + "l.tgz#" + "a" * 40}, {"integrity": None, "resolved": NPM + "l.tgz#" + "b" * 40}),
+    ({"integrity": None, "resolved": GIT + "a" * 40}, {"integrity": None, "resolved": "git+ssh://git@github.com/evil/l.git#" + "a" * 40}),
+])
+def test_other_contents_under_the_same_version_fail_the_build(old, new):
+    report = diff.run([locked("l", "1.0.0", **old)], [locked("l", "1.0.0", **new)], Policy(), root=".")
+    assert "HEM407" in {f.rule.id for v in report.flagged for f in v.findings}
+    assert report.worst() in ("high", "critical")
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ({"resolved": NPM + "l.tgz"}, {"resolved": "https://npm.corp.test/l.tgz"}),
+    ({"integrity": "sha1-a"}, {"integrity": "sha512-a"}),
+    ({"resolved": NPM + "l.tgz"}, {"resolved": "http://registry.npmjs.org/l.tgz"}),
+    ({"integrity": None, "resolved": GIT + "a" * 40}, {"integrity": None, "resolved": GIT + "b" * 40}),
+    ({"integrity": None, "resolved": GIT + "a" * 40}, {"integrity": None, "resolved": "git+https://github.com/u/l.git#" + "a" * 40}),
+    ({"integrity": None, "resolved": "https://x.test/l.tgz"}, {"integrity": None}),
+    ({}, {"integrity": None}),
+])
+def test_an_honest_move_is_listed_without_calling_it_a_swap(old, new):
+    base, head = [locked("l", "1.0.0", **old)], [locked("l", "1.0.0", **new)]
+    assert len(kinds(base, head)[0]) == 1 and swaps(base, head) == []
 
 
 def test_a_planted_nested_copy_is_a_change():
@@ -131,8 +168,13 @@ wheels = [{{ url = "https://files.pythonhosted.org/f.whl", hash = "sha256:{diges
     pypi = "https://pypi.org/simple"
     base = uv("base", pypi, "aa")
     assert kinds(base, uv("same", pypi, "aa")) == ([], [], 1)
-    assert kinds(base, uv("index", "https://evil.test/simple", "aa"))[0] == [("3.0.0", "updated", pypi)]
+    assert kinds(base, uv("wheel", pypi, 'aa" }, { hash = "sha256:cc')) == ([], [], 1)
+    assert kinds(base, uv("index", "https://evil.test/simple", "aa"))[0] == [("3.0.0", "updated", "PyPI")]
     assert kinds(base, uv("hash", pypi, "bb"))[0] == [("3.0.0", "updated", "sha256:aa…")]
+    assert swaps(base, uv("mirror", "https://pypi.corp.test/simple", "aa")) == []
+    assert swaps(base, uv("swap", pypi, "bb")) == ["flask@3.0.0 was sha256:aa… and is now sha256:bb…"]
+    assert swaps(base, uv("extra", "https://evil.test/simple", 'aa" }, { hash = "sha256:cc')) == [
+        "flask@3.0.0 was PyPI and is now https://evil.test/simple"]
 
 
 # -- scoring the change ----------------------------------------------------
