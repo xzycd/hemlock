@@ -938,6 +938,28 @@ def alternate_index(pkg: Package, ctx: Context):
             yield f"resolves against {url} as well as PyPI"
 
 
+@rule(
+    "HEM406",
+    title="Lockfile could not be read",
+    category="lockfile",
+    weight=60,
+    explain="""
+    The file is where a lockfile belongs, but it does not parse. Nothing in it
+    was checked, so a report with no other findings says nothing about what
+    this project installs.
+
+    The usual cause is a merge conflict left in the file or a write that was
+    cut short. Some package managers ignore a lockfile they cannot read and
+    resolve every range again, which installs versions nobody has reviewed.
+    Where a package.json sits beside it, the names there were checked instead,
+    without the versions or anything they pull in.
+    """,
+)
+def unreadable_lockfile(pkg: Package, ctx: Context):
+    if pkg.meta.get("lockfile"):
+        yield f"{pkg.name} does not parse: {_clip(pkg.meta['unreadable'], 100)}"
+
+
 # --------------------------------------------------------------------------
 # registry trust (requires --online)
 # --------------------------------------------------------------------------
@@ -1458,6 +1480,7 @@ REMEDIES = {
     "HEM403": "Point the resolver at an https registry.",
     "HEM404": "Pin to a commit rather than a branch, or move the dependency to the registry.",
     "HEM405": "Replace the default index with --index-url rather than adding one with --extra-index-url.",
+    "HEM406": "Resolve the conflict or regenerate the lockfile, then scan again.",
     "HEM501": "Let the release age, or read the diff before taking it.",
     "HEM502": "Check whether the new publisher appears in the project's repository or release notes.",
     "HEM503": "Read the deprecation message, then move to whatever it points at.",

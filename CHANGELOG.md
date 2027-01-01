@@ -9,6 +9,22 @@
 - Install scripts and source are read from Bun's hoisted and isolated
   (`node_modules/.bun`) layouts, including nested copies and aliases. The older
   binary `bun.lockb` is still not read.
+- A nested copy of a package that keeps the name and version of an honest one
+  but downloads from another host is no longer folded into it. `scan` used to
+  call that project clean.
+- `hemlock diff` compares every version of a package in a lockfile. It matched
+  on name alone, so a package held at two versions showed up as added on every
+  change.
+- `hemlock diff` reports an entry whose version stayed the same while its URL,
+  index or hash changed, and shows what it was. Lockfile hashes from
+  `poetry.lock`, `uv.lock`, `Pipfile.lock` and `requirements.txt` are now kept
+  for this, so a `uv.lock` entry whose files carry no hash now gets HEM402.
+- Added HEM406, high on its own, for a lockfile that does not parse. It used to
+  hide the `package.json` beside it and exit 0 with "no manifests". The
+  `package.json` is now read instead. A `package.json`, `pyproject.toml` or
+  requirements file that does not parse gives a warning.
+- `hemlock diff` exits 2 when a change leaves a lockfile unreadable.
+- Removed packages carry their version in every `diff` format.
 
 ## 0.9.0
 

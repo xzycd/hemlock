@@ -744,7 +744,7 @@ def _footer(report: Report, ink: Ink, g: dict) -> list[str]:
 def terminal_diff(report, ink: Ink) -> str:
     w, g = width(), ui.glyphs()
     uni = g is UNICODE
-    by_name = {c.package.name: c for c in report.changes}
+    changes = {c.package: c for c in report.changes}
     out = [""]
 
     changed = len(report.changes)
@@ -777,12 +777,12 @@ def terminal_diff(report, ink: Ink) -> str:
 
     refs = campaign_refs(report)
     for v in report.flagged:
-        out.extend(_verdict_block(v, ink, g, w, uni, change=by_name.get(v.package.name),
+        out.extend(_verdict_block(v, ink, g, w, uni, change=changes.get(v.package),
                                   graph=report.graph, marks=True, refs=refs))
 
     clean = [v for v in report.verdicts if v.score == 0]
     for v in clean:
-        out.append(_clean_row(v, by_name.get(v.package.name), ink, g, w, marks=True))
+        out.append(_clean_row(v, changes.get(v.package), ink, g, w, marks=True))
     for pkg in report.removed:
         out.append(_removed_row(pkg, ink, g, w))
     if clean or report.removed:
@@ -797,7 +797,7 @@ def terminal_diff(report, ink: Ink) -> str:
 def _removed_row(pkg, ink: Ink, g: dict, w: int) -> str:
     left = (f"  {rail(ink, 'clean')} {gauge(0, 'clean', ink)}     "
             f"  {ink('-', 'removed')}  {ink(f'{pkg.ecosystem:<4}', 'dim')}  "
-            f"{ink(pkg.name, 'removed')}")
+            f"{ink(' '.join(filter(None, (pkg.name, pkg.version))), 'removed')}")
     label = ink("removed", "dim")
     return left + " " * max(1, w - visible(left) - visible(label)) + label
 
@@ -1132,7 +1132,7 @@ def as_markdown(report: Report) -> str:
 
 
 def as_markdown_diff(report) -> str:
-    changes = {c.package.name: c for c in report.changes}
+    changes = {c.package: c for c in report.changes}
     out = [MARKER, "## hemlock", "",
            f"`{report.base_label}` → `{report.head_label}`", ""]
     out += _md_callout(report)
@@ -1197,7 +1197,7 @@ def _md_table(flagged, changes: dict | None = None) -> list[str]:
         score = "**malware**" if v.certain else str(v.score)
         cells = [DOT[v.severity], _md_name(v), score, why]
         if changes is not None:
-            change = changes.get(v.package.name)
+            change = changes.get(v.package)
             cells.insert(1, f"`{CHANGE_MARK[change.kind]}`" if change else "")
         rows.append("| " + " | ".join(cells) + " |")
     rows.append("")
@@ -1273,7 +1273,7 @@ def as_json(report: Report) -> str:
 
 
 def as_json_diff(report) -> str:
-    kinds = {c.package.name: c for c in report.changes}
+    kinds = {c.package: c for c in report.changes}
     payload = {
         "tool": "hemlock",
         "version": _version(),
@@ -1290,12 +1290,12 @@ def as_json_diff(report) -> str:
             **report.counts(),
         },
         "campaigns": [_campaign_json(c) for c in live_campaigns(report)],
-        "removed": [{"ecosystem": p.ecosystem, "name": p.name} for p in report.removed],
+        "removed": [{"ecosystem": p.ecosystem, "name": p.name, "version": p.version} for p in report.removed],
         "warnings": report.warnings,
         "results": [
             {**_result(v),
-             "change": kinds[v.package.name].kind if v.package.name in kinds else None,
-             "previous": kinds[v.package.name].was if v.package.name in kinds else None}
+             "change": kinds[v.package].kind if v.package in kinds else None,
+             "previous": kinds[v.package].was if v.package in kinds else None}
             for v in report.flagged
         ],
     }

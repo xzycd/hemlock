@@ -54,6 +54,87 @@ def test_a_spec_change_without_a_version_still_counts():
     assert changes[0].kind == "updated" and changes[0].was == "^18.0.0"
 
 
+NPM = "https://registry.npmjs.org/"
+
+
+def locked(name, version, resolved=None, integrity="sha512-a", origin="package-lock.json"):
+    return Package("npm", name, version=version, resolved=resolved, integrity=integrity, origin=origin)
+
+
+def kinds(base, head):
+    changes, removed, unchanged = diff.compare(base, head)
+    return ([(c.package.version, c.kind, c.was) for c in changes], [p.version for p in removed], unchanged)
+
+
+def test_two_versions_of_one_package_are_compared_separately():
+    both = [pkg("ms", "2.1.3"), pkg("ms", "2.0.0"), pkg("ms", "2.0.0")]
+    assert kinds(both, both) == ([], [], 2)
+    assert kinds(both, [*both, pkg("ms", "1.0.0")]) == ([("1.0.0", "added", None)], [], 2)
+    assert kinds(both, [pkg("ms", "2.1.3")]) == ([], ["2.0.0"], 1)
+    assert kinds([pkg("ms", "2.1.3"), pkg("ms", "0.7.1")], [pkg("ms", "0.7.2"), pkg("ms", "2.1.3")]) == (
+        [("0.7.2", "updated", "0.7.1")], [], 1)
+
+
+def test_an_update_pairs_with_the_same_major():
+    assert kinds([pkg("ms", "1.0.0"), pkg("ms", "2.0.0")], [pkg("ms", "2.0.1"), pkg("ms", "1.0.1")]) == (
+        [("2.0.1", "updated", "2.0.0"), ("1.0.1", "updated", "1.0.0")], [], 0)
+
+
+def test_one_update_in_two_lockfiles_is_an_update_in_both():
+    head = [locked("ms", "2.0.1", origin="a/package-lock.json"), locked("ms", "2.0.1", origin="b/package-lock.json")]
+    assert [k for _, k, _ in kinds([locked("ms", "2.0.0")], head)[0]] == ["updated", "updated"]
+
+
+@pytest.mark.parametrize(("old", "new", "was"), [
+    ({"resolved": NPM + "l.tgz"}, {"resolved": "https://evil.test/l.tgz"}, NPM + "l.tgz"),
+    ({}, {"resolved": "https://evil.test/l.tgz"}, "the default registry"),
+    ({"resolved": NPM + "l.tgz"}, {"resolved": NPM + "other.tgz"}, NPM + "l.tgz"),
+    ({"integrity": "sha512-" + "a" * 40}, {"integrity": "sha512-b"}, "sha512-aaaaaaaaaaaaa…"),
+    ({}, {"integrity": None}, "sha512-a…"),
+])
+def test_a_version_that_resolves_elsewhere_is_a_change(old, new, was):
+    assert kinds([locked("l", "1.0.0", **old)], [locked("l", "1.0.0", **new)]) == ([("1.0.0", "updated", was)], [], 0)
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ({}, {"resolved": NPM + "l.tgz"}),
+    ({"resolved": NPM + "l.tgz"}, {}),
+    ({"integrity": None}, {}),
+    ({"integrity": "sha256:a"}, {"integrity": "sha256:b sha256:a"}),
+])
+def test_writing_the_same_source_differently_is_not_a_change(old, new):
+    assert kinds([locked("l", "1.0.0", **old)], [locked("l", "1.0.0", **new)]) == ([], [], 1)
+
+
+def test_a_planted_nested_copy_is_a_change():
+    honest = locked("l", "1.0.0", NPM + "l.tgz")
+    planted = locked("l", "1.0.0", "https://evil.test/l.tgz")
+    report = diff.run([honest], [honest, planted], Policy(), root=".")
+    assert [(c.package, c.kind) for c in report.changes] == [(planted, "updated")]
+    assert [f.rule.id for v in report.flagged for f in v.findings] == ["HEM404"]
+    assert f"(was {NPM}l.tgz)" in fmt.terminal_diff(report, fmt.Ink(False))
+
+
+def test_a_python_index_or_hash_swap_is_a_change(tmp_path):
+    def uv(folder, index, digest):
+        (tmp_path / folder).mkdir()
+        path = tmp_path / folder / "uv.lock"
+        path.write_text(f'''
+[[package]]
+name = "flask"
+version = "3.0.0"
+source = {{ registry = "{index}" }}
+wheels = [{{ url = "https://files.pythonhosted.org/f.whl", hash = "sha256:{digest}" }}]
+''')
+        return diff.read_manifest(str(path), str(path.parent))
+
+    pypi = "https://pypi.org/simple"
+    base = uv("base", pypi, "aa")
+    assert kinds(base, uv("same", pypi, "aa")) == ([], [], 1)
+    assert kinds(base, uv("index", "https://evil.test/simple", "aa"))[0] == [("3.0.0", "updated", pypi)]
+    assert kinds(base, uv("hash", pypi, "bb"))[0] == [("3.0.0", "updated", "sha256:aa…")]
+
+
 # -- scoring the change ----------------------------------------------------
 
 
@@ -179,7 +260,33 @@ def test_diff_end_to_end_through_the_cli(repo, capsys):
     assert code == 1  # colorz is a near-miss of colors, which is high
     assert doc["results"][0]["name"] == "colorz"
     assert doc["results"][0]["change"] == "added"
-    assert doc["removed"] == [{"ecosystem": "npm", "name": "express"}]
+    assert doc["removed"] == [{"ecosystem": "npm", "name": "express", "version": "4.18.2"}]
+
+
+def test_a_change_that_breaks_the_lockfile_cannot_be_compared(repo, capsys):
+    (repo / "package-lock.json").write_text("<<<<<<< HEAD\n{}")
+    assert cli.main(["diff", "--since", "HEAD", "--path", str(repo)]) == 2
+    assert "package-lock.json could not be read" in capsys.readouterr().err
+    lock = str(repo / "package-lock.json")
+    assert cli.main(["diff", lock, lock]) == 2
+
+
+def test_a_lockfile_broken_before_the_change_is_a_warning(repo, capsys):
+    def commit():
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "x"],
+                       check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"})
+
+    lock = repo / "package-lock.json"
+    good = lock.read_text()
+    lock.write_text("{")
+    commit()
+    argv = ["diff", "--since", "HEAD", "--path", str(repo), "--format", "json"]
+    assert cli.main(argv) == 0
+    assert "was not compared" in json.loads(capsys.readouterr().out)["warnings"][0]
+    lock.write_text(good)
+    cli.main(argv)
+    doc = json.loads(capsys.readouterr().out)
+    assert "counts as new" in doc["warnings"][0] and doc["summary"]["changed"] == 1
 
 
 def test_two_manifests_or_since_but_not_both(capsys):

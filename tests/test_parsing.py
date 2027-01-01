@@ -1,7 +1,9 @@
 import json
 import os
 
-from hemlock import npm, pypi, scan
+import pytest
+
+from hemlock import cli, npm, pypi, scan
 from hemlock.policy import Policy
 
 
@@ -117,7 +119,7 @@ def test_requirements_hashes_count_as_integrity(tmp_path):
     path = write(tmp_path, "requirements.txt",
                  "requests==2.31.0 --hash=sha256:aaaa\nflask==3.0.0\n")
     pkgs = by_name(pypi.parse(path, str(tmp_path)))
-    assert pkgs["requests"].integrity == "sha256"
+    assert pkgs["requests"].integrity == "sha256:aaaa"
     assert pkgs["flask"].integrity is None
 
 
@@ -137,7 +139,7 @@ files = []
 ''')
     pkgs = by_name(pypi.parse(path, str(tmp_path)))
     assert pkgs["requests"].version == "2.31.0"
-    assert pkgs["requests"].integrity == "sha256"
+    assert pkgs["requests"].integrity == "sha256:aaa"
     assert pkgs["pytest"].dev is True
     assert pkgs["pytest"].integrity is None
 
@@ -147,9 +149,45 @@ def test_pep503_normalisation():
     assert pypi.normalize("ZOPE--interface") == "zope-interface"
 
 
-def test_unreadable_manifest_is_skipped_not_fatal(tmp_path):
-    path = write(tmp_path, "package-lock.json", "{ not json")
-    assert npm.parse(path, str(tmp_path)) == []
+@pytest.mark.parametrize(("name", "text"), [
+    ("package-lock.json", "{ not json"),
+    ("package-lock.json", "[]"),
+    ("package-lock.json", '{"packages": [1]}'),
+    ("package-lock.json", '<<<<<<< HEAD\n{"packages": {}}\n'),
+    ("pnpm-lock.yaml", "packages:\n"),
+    ("bun.lock", ""),
+    ("yarn.lock", "not a lockfile"),
+    ("poetry.lock", "[[package"),
+    ("uv.lock", "[[package"),
+    ("Pipfile.lock", "{"),
+])
+def test_an_unreadable_lockfile_is_reported_and_fails_the_scan(tmp_path, capsys, name, text):
+    write(tmp_path, name, text)
+    write(tmp_path, "package.json", '{"dependencies": {"ms": "2.1.3"}}')
+    assert cli.main(["scan", str(tmp_path), "--format", "json"]) == 1
+    doc = json.loads(capsys.readouterr().out)
+    assert [(r["name"], f["rule"]) for r in doc["results"] for f in r["findings"]] == [(name, "HEM406")]
+    assert "ms" in {p.name for p in scan.collect(str(tmp_path))[1]}
+
+
+def test_a_lockfile_with_nothing_in_it_does_not_hide_package_json(tmp_path):
+    write(tmp_path, "package-lock.json", '{"lockfileVersion": 3, "packages": {}}')
+    write(tmp_path, "package.json", '{"dependencies": {"ms": "^2.0.0"}}')
+    manifests, packages = scan.collect(str(tmp_path))
+    assert manifests == ["package.json"] and [p.name for p in packages] == ["ms"]
+
+
+def test_an_empty_yarn_lock_is_a_project_marker(tmp_path):
+    write(tmp_path, "yarn.lock", "")
+    assert scan.collect(str(tmp_path)) == ([], [])
+
+
+def test_an_unreadable_package_json_is_a_warning(tmp_path):
+    write(tmp_path, "package.json", '{"name": {{ name }}}')
+    (tmp_path / "requirements.txt").write_bytes("flask==3.0.0".encode("utf-16"))
+    report = scan.run(str(tmp_path), Policy())
+    assert report.packages == [] and report.flagged == []
+    assert sorted(w.split(" could not")[0] for w in report.warnings) == ["package.json", "requirements.txt"]
 
 
 # -- .pth files in the project's environment ------------------------------
@@ -335,7 +373,7 @@ def test_bun_lock_covers_its_workspace_members(tmp_path):
 
 
 def test_bun_lock_malformed_is_not_fatal(tmp_path):
-    for text in ("", "{", "[]", '{"packages": []}', '{"packages": {"a": [], "b": [1], "c": "c@1.0.0"}}',
+    for text in ('{"packages": []}', '{"packages": {"a": [], "b": [1], "c": "c@1.0.0"}}',
                  '{"workspaces": {"": []}, "packages": {"a": ["a"]}}'):
         assert [p.name for p in _bun(tmp_path, text)] in ([], ["a"])
 

@@ -77,7 +77,7 @@ def build(root: str, packages: list[Package]) -> Graph:
         if pkg.direct and pkg.kind == "package":
             graph.roots.add((pkg.ecosystem, pkg.name))
 
-    for manifest in sorted({p.origin for p in packages if p.origin}):
+    for manifest in sorted({p.origin for p in packages if p.origin and p.kind == "package"}):
         path = os.path.join(root, manifest)
         base = os.path.basename(manifest)
         try:

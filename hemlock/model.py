@@ -58,6 +58,14 @@ class Package:
         return hash((self.ecosystem, self.name, self.version, self.origin))
 
 
+def unreadable(ecosystem: str, origin: str, exc: Exception, lockfile: bool) -> Package:
+    """Stands in for a manifest that could not be parsed, so that the report
+    says so instead of reading like a project with nothing in it."""
+    why = getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
+    return Package(ecosystem, origin.replace("\\", "/").rsplit("/", 1)[-1], kind="manifest", origin=origin,
+                   meta={"unreadable": why, "lockfile": lockfile})
+
+
 @dataclass
 class Rule:
     id: str

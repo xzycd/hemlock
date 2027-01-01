@@ -12,7 +12,7 @@ import json
 import os
 import re
 
-from .model import Package
+from .model import Package, unreadable
 
 MANIFESTS = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "bun.lock", "yarn.lock", "package.json"]
 
@@ -63,7 +63,7 @@ def _workspace_members(lockfile: str) -> set[str]:
             paths = [key for key in json.loads(raw).get("packages", {}) if key and "node_modules/" not in key]
         else:
             return set()
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, TypeError):
         return set()
     return {os.path.normpath(os.path.join(root, path)) for path in paths if path != "."}
 
@@ -71,29 +71,32 @@ def _workspace_members(lockfile: str) -> set[str]:
 def parse(path: str, root: str) -> list[Package]:
     base = os.path.basename(path)
     rel = os.path.relpath(path, root)
+    lockfile = base != "package.json"
     try:
-        raw = open(path, encoding="utf-8").read()
-    except OSError:
-        return []
-
-    if base == "yarn.lock":
-        pkgs = _parse_yarn(raw, rel)
-    elif base == "pnpm-lock.yaml":
-        pkgs = _parse_pnpm(raw, rel)
-    elif base == "bun.lock":
-        pkgs = _parse_bun(raw, rel)
-    else:
-        try:
-            doc = json.loads(raw)
-        except json.JSONDecodeError:
-            return []
-        if base == "package.json":
-            pkgs = _parse_package_json(doc, rel)
-        else:
-            pkgs = _parse_lockfile(doc, rel)
+        with open(path, encoding="utf-8") as fh:
+            pkgs = _read(base, fh.read(), rel)
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        pkgs = [unreadable("npm", rel, exc, lockfile)]
 
     _attach_installed(pkgs, os.path.dirname(path))
+    if lockfile and not any(p.kind == "package" for p in pkgs):
+        # The lockfile was chosen over the package.json beside it. With
+        # nothing in it, that would hide what the project asks for.
+        beside = os.path.join(os.path.dirname(path), "package.json")
+        if os.path.isfile(beside):
+            pkgs += parse(beside, root)
     return pkgs
+
+
+def _read(base: str, raw: str, rel: str) -> list[Package]:
+    if base == "yarn.lock":
+        return _parse_yarn(raw, rel)
+    if base == "pnpm-lock.yaml":
+        return _parse_pnpm(raw, rel)
+    if base == "bun.lock":
+        return _parse_bun(raw, rel)
+    doc = json.loads(raw)
+    return _parse_package_json(doc, rel) if base == "package.json" else _parse_lockfile(doc, rel)
 
 
 def _parse_lockfile(doc: dict, rel: str) -> list[Package]:
@@ -207,6 +210,8 @@ def _parse_yarn(raw: str, rel: str) -> list[Package]:
         if f and name:
             fields[f.group(1)] = f.group(2)
     flush()
+    if not out and raw.strip() and "yarn lockfile" not in raw and "__metadata:" not in raw:
+        raise ValueError("no yarn lockfile header and no entries")
     return out
 
 
@@ -249,6 +254,8 @@ def _pnpm_coord(key: str) -> tuple[str, str | None]:
 
 
 def _parse_pnpm(raw: str, rel: str) -> list[Package]:
+    if "lockfileVersion:" not in raw:
+        raise ValueError("no lockfileVersion")
     out: list[Package] = []
     direct: set[str] = set()
     dev: set[str] = set()
@@ -329,7 +336,9 @@ def read_bun(raw: str) -> dict[str, dict]:
     for noise in (_JSONC_COMMENT, _JSONC_COMMA):
         raw = noise.sub(lambda m: m.group(1) or "", raw)
     doc = json.loads(raw)
-    tables = [doc.get(key) if isinstance(doc, dict) else None for key in ("workspaces", "packages")]
+    if not isinstance(doc, dict):
+        raise ValueError("not a JSON object")
+    tables = [doc.get(key) for key in ("workspaces", "packages")]
     workspaces, packages = (table if isinstance(table, dict) else {} for table in tables)
     return {
         "workspaces": {k: w for k, w in workspaces.items() if isinstance(w, dict)},
@@ -363,10 +372,7 @@ def bun_resolve(base: str, name: str, packages: dict) -> str | None:
 
 
 def _parse_bun(raw: str, rel: str) -> list[Package]:
-    try:
-        doc = read_bun(raw)
-    except ValueError:
-        return []
+    doc = read_bun(raw)
     packages = doc["packages"]
 
     wanted: dict[bool, set[str | None]] = {False: set(), True: set()}
