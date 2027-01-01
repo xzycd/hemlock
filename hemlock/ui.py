@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import sys
+from urllib.parse import quote
 
 RESET = "\033[0m"
 BOLD = "\033[1m"
@@ -188,13 +189,17 @@ def gauge(score: int, severity: str, ink: Ink, span: int = 10, full: bool = Fals
     """A score is a number people argue about. A bar is one they can read
     across eight packages without doing any arithmetic."""
     g = glyphs()
-    if full:
-        filled = span
-    elif score <= 0:
-        filled = 0
-    else:
-        filled = min(span, max(1, round(span * score / 100)))
+    filled = lit(score, span, full)
     return ink(g["on"] * filled, severity) + ink(g["off"] * (span - filled), "dim") * (filled < span)
+
+
+def lit(score: int, span: int = 10, full: bool = False) -> int:
+    """How many cells of a gauge are filled. Any finding at all lights one."""
+    if full:
+        return span
+    if score <= 0:
+        return 0
+    return min(span, max(1, round(span * score / 100)))
 
 
 def band(start: float, end: float, ink: Ink, tone: str, span: int = 28) -> str:
@@ -242,6 +247,10 @@ def link(text: str, url: str, ink: Ink) -> str:
 
 
 def registry_url(ecosystem: str, name: str, version: str | None = None) -> str:
+    """The package's page on its registry. Both parts come from a lockfile or
+    a registry, so they are percent-encoded: a name carrying a quote, a space
+    or an escape byte stays inside the path it was put in."""
+    name, version = quote(name, safe="@/"), quote(version, safe="") if version else version
     if ecosystem == "npm":
         base = f"https://www.npmjs.com/package/{name}"
         return f"{base}/v/{version}" if version else base

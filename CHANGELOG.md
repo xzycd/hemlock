@@ -10,6 +10,18 @@ and newly used publisher accounts. It reports linked packages as one campaign.
 - Added an installed fixture whose four packages score low alone and critical
   when their shared payload is found.
 - Added a CI check for that campaign and its severity.
+- Added `--format html` to `scan`, `check` and `diff`: one self-contained page
+  with the verdict, the campaign matrix, and each package's evidence, score
+  arithmetic and fix. It loads nothing from the network, pins its only style
+  and script under a strict Content-Security-Policy, and escapes every name
+  and evidence string.
+- Added `--output FILE` for every report format. The exit code is the same
+  as printing the report.
+- Campaign members in the terminal view now point at their campaign, such as
+  `see C1 above, column 1`, instead of repeating its payload and endpoint.
+  JSON, SARIF and Markdown still carry the full evidence.
+- Wrapped lines no longer break inside hyphenated flags such as
+  `--extra-index-url`, and registry links percent-encode package names.
 
 Payload and host comparison require `node_modules` on disk. A lockfile alone
 has no source code to compare.

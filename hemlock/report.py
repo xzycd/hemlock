@@ -136,7 +136,7 @@ def terminal(report: Report, ink: Ink, show_all: bool = False, fail_on: str = ""
     out.append("")
 
     if report.scope:
-        out.extend(f"  {ink(line, 'dim')}" for line in textwrap.wrap(report.scope, w - INDENT))
+        out.extend(f"  {ink(line, 'dim')}" for line in wrap(report.scope, w - INDENT))
         out.append("")
 
     out.extend(_alarm(report, ink, w))
@@ -160,9 +160,10 @@ def terminal(report: Report, ink: Ink, show_all: bool = False, fail_on: str = ""
     crowds = _crowds(shown)
     penned = {id(v) for group in crowds for v in group}
 
+    refs = campaign_refs(report)
     for v in shown:
         if id(v) not in penned:
-            out.extend(_verdict_block(v, ink, g, w, uni, graph=report.graph))
+            out.extend(_verdict_block(v, ink, g, w, uni, graph=report.graph, refs=refs))
     for group in crowds:
         out.extend(_crowd_block(group, ink, g, w, full_names=_at_or_above(group, fail_on)))
 
@@ -239,13 +240,13 @@ def _crowd_block(group: list, ink: Ink, g: dict, w: int, full_names: bool = Fals
     names = ", ".join(ordered if full_names else ordered[:CROWD_NAMES])
     if not full_names and len(ordered) > CROWD_NAMES:
         names += f", and {len(ordered) - CROWD_NAMES:,} more"
-    for chunk in textwrap.wrap(names, w - INDENT - 4):
+    for chunk in wrap(names, w - INDENT - 4):
         lines.append(f"{bar}  {ink(chunk, 'dim')}")
 
     for rule in rules:
         if rule.fix:
             head = ink("fix", "accent") if rule is rules[0] else ink("and", "dim")
-            for i, chunk in enumerate(textwrap.wrap(rule.fix, w - INDENT - 9)):
+            for i, chunk in enumerate(wrap(rule.fix, w - INDENT - 9)):
                 lines.append(f"{bar}  {head if i == 0 else '   '}  {chunk}")
     lines.append("")
     return lines
@@ -257,24 +258,36 @@ def _verdict_line(report, ink: Ink, g: dict, w: int, fail_on: str) -> list[str]:
     Without this, a project with forty low findings and one high one gives you
     a wall of output and a `1`, and no way to tell which line caused it.
     """
-    if fail_on not in SEVERITY_RANK:
+    if not (text := blame_text(report, fail_on)):
         return []
+    return [f"  {ink('exit 1', 'critical', 'bold')}  " + ink(text, "dim")]
+
+
+def blame_text(report, fail_on: str) -> str:
+    if fail_on not in SEVERITY_RANK:
+        return ""
     blame = [v for v in report.flagged
              if v.severity in SEVERITY_RANK
              and SEVERITY_RANK.index(v.severity) >= SEVERITY_RANK.index(fail_on)]
     if not blame:
-        return []
+        return ""
     names = ", ".join(v.package.name for v in blame[:4])
     if len(blame) > 4:
         names += f", and {len(blame) - 4} more"
-    return [f"  {ink('exit 1', 'critical', 'bold')}  "
-            + ink(f"{plural(len(blame), 'package')} at {fail_on} or above: {names}", "dim")]
+    return f"{plural(len(blame), 'package')} at {fail_on} or above: {names}"
 
 
 def _page(lines: list[str]) -> str:
     """Trailing spaces are invisible on screen and noise in every other place
     the output ends up."""
     return "\n".join(line.rstrip() for line in lines)
+
+
+def wrap(text: str, width: int) -> list[str]:
+    """`textwrap.wrap`, except a line never ends on a hyphen inside a word.
+    A flag such as --extra-index-url split after a hyphen is a flag nobody
+    can copy, and the same goes for package names."""
+    return textwrap.wrap(text, width, break_on_hyphens=False)
 
 
 def plural(n: int, noun: str) -> str:
@@ -302,6 +315,7 @@ def _rule_line(label: str, subject: str, meta: str, ink: Ink, g: dict, w: int) -
 # carries the detail anyway.
 MAX_LINK_COLUMNS = 6
 MAX_CAMPAIGN_ROWS = 12
+LINK_RULES = {"HEM801": "payload", "HEM802": "endpoint", "HEM803": "publisher"}
 
 
 def live_campaigns(report) -> list:
@@ -309,11 +323,10 @@ def live_campaigns(report) -> list:
     campaigns = getattr(report, "campaigns", None) or []
     if not campaigns:
         return []
-    kinds = {"HEM801": "payload", "HEM802": "endpoint", "HEM803": "publisher"}
     active: dict[str, set[str]] = {}
     for v in report.verdicts:
         for f in v.findings:
-            if kind := kinds.get(f.rule.id):
+            if kind := LINK_RULES.get(f.rule.id):
                 active.setdefault(key_of(v.package), set()).add(kind)
 
     visible = []
@@ -337,6 +350,29 @@ def live_campaigns(report) -> list:
             burst = camp.burst if len(members) == len(camp.members) else ""
             visible.append(replace(camp, members=members, links=links, burst=burst, _keys=None))
     return visible
+
+
+def campaign_refs(report) -> dict[str, tuple[str, dict[str, list[int]]]]:
+    """Where each member sits in the campaign section: its label, and the
+    numbered columns it shares by kind. A member's own block points there
+    rather than printing the shared payload a fourth time."""
+    refs: dict[str, tuple[str, dict[str, list[int]]]] = {}
+    for camp in live_campaigns(report):
+        for m in camp.members:
+            key, columns = key_of(m), {}
+            for i, ln in enumerate(camp.links[:MAX_LINK_COLUMNS], start=1):
+                if key in ln.members:
+                    columns.setdefault(ln.kind, []).append(i)
+            refs[key] = (camp.label, columns)
+    return refs
+
+
+def ref_text(ref: tuple[str, dict[str, list[int]]], rule_id: str) -> str:
+    label, columns = ref
+    cols = columns.get(LINK_RULES.get(rule_id, ""), [])
+    if not cols:
+        return f"see {label} above"
+    return f"see {label} above, {'column' if len(cols) == 1 else 'columns'} {', '.join(map(str, cols))}"
 
 
 def _campaigns_block(report, ink: Ink, g: dict, w: int) -> list[str]:
@@ -380,7 +416,6 @@ def _one_campaign(camp, report, ink: Ink, g: dict, w: int) -> list[str]:
     header = " " * (label_w + 2) + " ".join(f"{i:>2}" for i in range(1, len(links) + 1))
     out.append(f"{bar}  {ink(header, 'dim')}")
 
-    from .campaign import key_of
     for m in members:
         key = key_of(m)
         cells = []
@@ -398,13 +433,13 @@ def _one_campaign(camp, report, ink: Ink, g: dict, w: int) -> list[str]:
     for i, shared in enumerate(links, start=1):
         title = shared.display if shared.kind == "payload" else f"{shared.kind} {shared.display}"
         out.append(f"{bar}  {ink(f'{i:>2}', 'accent')}  {ink(title, 'bold')}")
-        for chunk in textwrap.wrap(shared.detail, w - INDENT - 12):
+        for chunk in wrap(shared.detail, w - INDENT - 12):
             out.append(f"{bar}      {ink(chunk, 'dim')}")
     if camp.burst:
         out.append(f"{bar}   {g['sep']}  {ink(camp.burst, 'dim')}")
 
     out.append(f"{bar}")
-    for chunk in textwrap.wrap(_campaign_note(camp, scores), w - INDENT - 6):
+    for chunk in wrap(_campaign_note(camp, scores), w - INDENT - 6):
         out.append(f"{bar}  {ink(chunk, 'dim')}")
     out.append("")
     return out
@@ -480,6 +515,15 @@ def _alone_severity(pkg, scores) -> str | None:
 def _all_clear(report: Report, ink: Ink, w: int) -> list[str]:
     """The reward. It has to say what did not run, or it reads as a promise
     the tool cannot make."""
+    lines = [f"  {rail(ink, 'clean')} {ink('nothing flagged', 'clean', 'bold')}"]
+    for para in clear_text(report):
+        lines += [f"  {rail(ink, 'clean')} {ink(chunk, 'dim')}" for chunk in wrap(para, w - INDENT)]
+    lines.append("")
+    return lines
+
+
+def clear_text(report: Report) -> list[str]:
+    """What a clean result did and did not check, as paragraphs."""
     offline_rules = sum(1 for r in RULES.values() if not r.online)
     online_rules = len(RULES) - offline_rules
     read = plural(len(report.packages), "package")
@@ -494,16 +538,12 @@ def _all_clear(report: Report, ink: Ink, w: int) -> list[str]:
             f"The {online_rules} that need the network did not run. "
             f"Add --online for registry, provenance and osv.dev.")
 
-    body = textwrap.wrap(f"{scope} {tail}", w - INDENT)
-    lines = [f"  {rail(ink, 'clean')} {ink('nothing flagged', 'clean', 'bold')}"]
-    lines += [f"  {rail(ink, 'clean')} {ink(chunk, 'dim')}" for chunk in body]
+    paras = [f"{scope} {tail}"]
     # The moment somebody is most likely to believe a clean tree means a clean
     # project is the moment they have just been told everything is fine.
     if report.online and not report.scope and report.manifests:
-        lines += [f"  {rail(ink, 'clean')} {ink(chunk, 'dim')}"
-                  for chunk in textwrap.wrap(HISTORY_HINT, w - INDENT)]
-    lines.append("")
-    return lines
+        paras.append(HISTORY_HINT)
+    return paras
 
 
 HISTORY_HINT = ("This is the tree as it stands. hemlock history --online reads what it used to be, "
@@ -513,34 +553,42 @@ HISTORY_HINT = ("This is the tree as it stands. hemlock history --online reads w
 def _alarm(report: Report, ink: Ink, w: int) -> list[str]:
     """The one case that gets to interrupt: a version on a public malware
     list. A box, used exactly once. If everything is boxed then nothing is."""
-    hits = report.malware
-    if not hits:
+    if not report.malware:
         return []
+    body = malware_text(report)
+    wrapped = [ink(chunk, "critical") for chunk in wrap(body, w - 8)]
+    return panel("MALWARE", wrapped, ink, "critical", w) + [""]
+
+
+def malware_text(report: Report) -> str:
+    hits = report.malware
     names = ", ".join(v.package.coord for v in hits[:3])
     if len(hits) > 3:
         names += f" and {len(hits) - 3} more"
-    body = (
+    return (
         f"{names} {'is' if len(hits) == 1 else 'are'} on a public malware list. "
         f"Remove {'it' if len(hits) == 1 else 'them'}, then rotate every credential "
         f"the install could reach."
     )
-    wrapped = [ink(chunk, "critical") for chunk in textwrap.wrap(body, w - 8)]
-    return panel("MALWARE", wrapped, ink, "critical", w) + [""]
 
 
 def _verdict_block(v, ink: Ink, g: dict, w: int, uni: bool, change=None,
-                   graph=None, marks: bool = False) -> list[str]:
+                   graph=None, marks: bool = False, refs: dict | None = None) -> list[str]:
     sev = v.severity
     bar = f"  {rail(ink, sev)} "
     lines = [_row(v, sev, change, ink, g, w, marks)]
+    ref = (refs or {}).get(key_of(v.package))
 
     for i, f in enumerate(v.findings):
         last = i == len(v.findings) - 1
         branch = g["elbow"] if last else g["tee"]
         gutter = " " if last else ink(g["pipe"], "dim")
         lines.append(f"{bar}{ink(branch, 'dim')} {ink(f.rule.id, 'rule')}  {f.rule.title}")
+        if ref and f.rule.id in LINK_RULES:
+            lines.append(f"{bar}{gutter}         {ink(ref_text(ref, f.rule.id), 'dim')}")
+            continue
         for line in f.evidence[:4]:
-            for chunk in textwrap.wrap(line, w - INDENT - 12) or [line]:
+            for chunk in wrap(line, w - INDENT - 12) or [line]:
                 lines.append(f"{bar}{gutter}         {ink(linkify(chunk, ink), 'dim')}")
 
     if v.findings:
@@ -561,7 +609,7 @@ def _tail(v, ink: Ink, g: dict, w: int, graph, bar: str) -> list[str]:
 
     remedy = next((f.rule.fix for f in v.findings if f.rule.fix), "")
     if remedy:
-        for i, chunk in enumerate(textwrap.wrap(remedy, w - INDENT - 9)):
+        for i, chunk in enumerate(wrap(remedy, w - INDENT - 9)):
             label = ink("fix", "accent") if i == 0 else "   "
             out.append(f"{bar}  {label}  {chunk}")
     return out
@@ -636,19 +684,26 @@ def _top_rule(report: Report) -> str | None:
     return best.id if best else None
 
 
-def _summary(report: Report, ink: Ink, g: dict, span: int = 18) -> str:
+def tally(report, span: int = 18) -> list[tuple[str, int]]:
+    """The summary bar as (severity, cells), worst first. Every severity
+    present gets at least one cell, so a lone finding never rounds away."""
     counts = report.counts()
     total = max(len(report.packages), 1)
-
-    bar, used = "", 0
+    out, used = [], 0
     for sev in ("critical", "high", "medium", "low"):
-        if not counts[sev]:
+        if not counts[sev] or used >= span:
             continue
         blocks = min(max(1, round(span * counts[sev] / total)), span - used)
-        bar += ink(g["on"] * blocks, sev)
+        out.append((sev, blocks))
         used += blocks
-        if used >= span:
-            break
+    return out
+
+
+def _summary(report: Report, ink: Ink, g: dict, span: int = 18) -> str:
+    counts = report.counts()
+    cells = tally(report, span)
+    used = sum(n for _, n in cells)
+    bar = "".join(ink(g["on"] * n, sev) for sev, n in cells)
     bar += ink(g["off"] * (span - used), "clean" if not used else "dim")
 
     bits = [f"{len(report.packages)} scanned"]
@@ -718,9 +773,10 @@ def terminal_diff(report, ink: Ink) -> str:
     # scan view does.
     out.extend(_campaigns_block(report, ink, g, w))
 
+    refs = campaign_refs(report)
     for v in report.flagged:
         out.extend(_verdict_block(v, ink, g, w, uni, change=by_name.get(v.package.name),
-                                  graph=report.graph, marks=True))
+                                  graph=report.graph, marks=True, refs=refs))
 
     clean = [v for v in report.verdicts if v.score == 0]
     for v in clean:
@@ -854,7 +910,7 @@ def _window_block(report, window, ink: Ink, g: dict, w: int) -> list[str]:
     out.append(f"{bar}  {drawn}  {ink(caption, 'dim')}")
 
     if remedy := _history_fix(window):
-        for i, chunk in enumerate(textwrap.wrap(remedy, w - INDENT - 9)):
+        for i, chunk in enumerate(wrap(remedy, w - INDENT - 9)):
             out.append(f"{bar}  {ink('fix', 'accent') if i == 0 else '   '}  {chunk}")
     out.append("")
     return out
@@ -926,7 +982,7 @@ def _exposure_alarm(report, ink: Ink, w: int) -> list[str]:
         f"Anything an install could reach in that window should be treated as taken, "
         f"whatever the scan of your working tree says today."
     )
-    wrapped = [ink(chunk, "critical") for chunk in textwrap.wrap(body, w - 8)]
+    wrapped = [ink(chunk, "critical") for chunk in wrap(body, w - 8)]
     return panel("EXPOSED", wrapped, ink, "critical", w) + [""]
 
 
@@ -972,7 +1028,7 @@ def _history_all_clear(report, ink: Ink, w: int) -> list[str]:
                 f"resolved to at the time.")
         tone = "clean"
     lines = [f"  {rail(ink, 'clean')} {ink('never exposed' if report.online else 'read, not checked', tone, 'bold')}"]
-    lines += [f"  {rail(ink, 'clean')} {ink(chunk, 'dim')}" for chunk in textwrap.wrap(body, w - INDENT)]
+    lines += [f"  {rail(ink, 'clean')} {ink(chunk, 'dim')}" for chunk in wrap(body, w - INDENT)]
     lines.append("")
     return lines
 
@@ -1365,10 +1421,10 @@ def explain(rule: Rule, ink: Ink) -> str:
         "",
     ]
     for para in rule.explain.split("\n\n"):
-        out += ["  " + linkify(line, ink) for line in textwrap.wrap(" ".join(para.split()), w - 4)]
+        out += ["  " + linkify(line, ink) for line in wrap(" ".join(para.split()), w - 4)]
         out.append("")
     if rule.fix:
-        for i, chunk in enumerate(textwrap.wrap(rule.fix, w - 10)):
+        for i, chunk in enumerate(wrap(rule.fix, w - 10)):
             out.append(f"  {ink('fix', 'accent') if i == 0 else '   '}  {chunk}")
         out.append("")
     return _page(out)
@@ -1437,12 +1493,12 @@ def why(report, matches: list, ink: Ink) -> str:
             for f in verdict.findings:
                 out.append(f"    {ink(f.rule.id, 'rule')}  {f.rule.title}")
                 for line in f.evidence[:3]:
-                    for chunk in textwrap.wrap(line, w - 14) or [line]:
+                    for chunk in wrap(line, w - 14) or [line]:
                         out.append(f"            {ink(linkify(chunk, ink), 'dim')}")
             remedy = next((f.rule.fix for f in verdict.findings if f.rule.fix), "")
             if remedy:
                 out.append("")
-                for i, chunk in enumerate(textwrap.wrap(remedy, w - 10)):
+                for i, chunk in enumerate(wrap(remedy, w - 10)):
                     out.append(f"  {ink('fix', 'accent') if i == 0 else '   '}  {chunk}")
         else:
             out.append(f"  {ink('nothing flagged', 'clean')}")
